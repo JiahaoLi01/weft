@@ -225,3 +225,11 @@ Weft 内置并锁定了以下成熟的开源基础组件（完整版本与许可
 - **布局引擎**：[Yoga](https://yogalayout.dev/)
 - **排版与字形**：[HarfBuzz](https://harfbuzz.github.io/) · [FreeType](https://freetype.org/) · [SheenBidi](https://github.com/Tehreer/SheenBidi) · [libunibreak](https://github.com/adah1972/libunibreak)
 - **图像解码**：[libjpeg-turbo](https://libjpeg-turbo.org/) · [libwebp](https://chromium.googlesource.com/webm/libwebp) · [lodepng](https://lodev.org/lodepng/)
+
+## 引擎插件
+
+| 引擎 | 仓库 | 支持特性 |
+| --- | --- | --- |
+| **Unreal Engine 5** | [weft-unreal](https://github.com/JiahaoLi01/weft-unreal) | Win64 · D3D12 RHI / RDG 与 Slate、键鼠 / IME / 手柄、自定义着色器效果、DevTools 与编辑器面板 |
+| **Unity 6** | [weft-unity](https://github.com/JiahaoLi01/weft-unity) | Win64 · D3D11 / D3D12 / Vulkan、Input System 与 Input Manager、自定义着色器效果、DevTools 与 Inspector |
+| **Godot 4** | [weft-godot](https://github.com/JiahaoLi01/weft-godot) | Win64 · GDExtension、Forward+ / Mobile（Vulkan 与 D3D12）、`WeftView` 控件与 Variant 信号桥接 |
