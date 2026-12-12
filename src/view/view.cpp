@@ -35,6 +35,60 @@
 
 namespace weft {
     namespace {
+        // Visit just the matching node and its ancestors on the way back up. Cursor queries
+        // need no path allocation, and other users only collect nodes on the actual path.
+        template <typename F>
+        bool scene_ancestors(const SceneNode& root, NodeIdentity id, F callback) {
+            const auto visit = [&](auto&& self, const SceneNode& n) -> bool {
+                if (n.identity == id) {
+                    callback(n);
+                    return true;
+                }
+                for (const auto& c : n.children) {
+                    if (self(self, c)) {
+                        callback(n);
+                        return true;
+                    }
+                }
+                return false;
+            };
+            return id.generation && visit(visit, root);
+        }
+
+        // The root first, empty when the scene lacks id.
+        std::vector<const SceneNode*> scene_chain(const SceneNode& root, NodeIdentity id) {
+            std::vector<const SceneNode*> path;
+            scene_ancestors(root, id, [&](const SceneNode& n) {
+                path.push_back(&n);
+            });
+            std::reverse(path.begin(), path.end());
+            return path;
+        }
+
+        ViewHit scene_hit(const SceneNode& root, NodeIdentity root_id, NodeIdentity target) {
+            ViewHit out;
+            // The root and its ancestors are the page, not something on it.
+            if (target == root_id) {
+                return out;
+            }
+            std::string_view cursor;
+            const bool found = scene_ancestors(root, target, [&](const SceneNode& n) {
+                if (cursor.empty()) {
+                    const auto value = n.style.text(PropertyId::Cursor);
+                    if (value != "inherit" && value != "unset") {
+                        cursor = value;
+                    }
+                }
+            });
+            if (found) {
+                out.element = target;
+                if (!cursor.empty()) {
+                    out.cursor = cursor;
+                }
+            }
+            return out;
+        }
+
         // What a gamepad's D-pad and left stick, A and B are on a page with spatial navigation (View::gamepad): the
         // arrow keys, Enter and Escape, with their Windows virtual keys (KeyboardEvent.keyCode).
         constexpr std::array<std::pair<const char*, unsigned>, 6> gamepad_keys{
@@ -193,7 +247,9 @@ namespace weft {
 
     void ViewShared::publish(std::shared_ptr<const ViewFrame> frame) {
         const std::lock_guard lock(frame_mutex_);
-        frame_ = std::move(frame);
+        // Release the old scene and hit map after unlocking. Acquiring a frame on another thread
+        // should only wait for the pointer exchange, even when this was the last reference.
+        frame_.swap(frame);
     }
 
     struct View::Impl {
@@ -242,12 +298,12 @@ namespace weft {
         float cache_width = -1;
         float cache_height = -1;
         const SceneAnchorTable* anchor_table{};
-        // The hit map of the View's rect in the scene's revision with the anchors' serial it was built for: the pointer
-        // events and hit tests of one frame share it (a scene's revision is unique to its content; 0 vouches for
-        // nothing).
-        std::optional<SceneGeometry::HitMap> hits;
-        std::uint64_t hits_revision{};
-        std::uint64_t hits_anchors{};
+        // The hit map of the View's rect. A tree change invalidates it in sync_scene, an anchor change in
+        // take_anchors. Hosts may write the very same table on every draw.
+        std::shared_ptr<const SceneGeometry::HitMap> hits;
+        bool frame_hit_test{};
+        std::weak_ptr<const SceneGeometry::HitMap> published_hits;
+        std::vector<SceneAnchor> hits_anchors;
         std::array<float, 4> hits_within{};
         NodeIdentity hovered{};
         NodeIdentity pressed{};
@@ -431,7 +487,26 @@ namespace weft {
         }
 
         void take_anchors() {
+            const auto before = anchor_table ? anchor_table->serial() : 0;
+            const bool had_anchors = anchor_table && !anchor_table->anchors().empty();
             anchor_table = &view.shared_->anchors()->take(SceneAnchorChannel::Reader::Owner);
+            if (anchor_table->serial() == before) {
+                return;
+            }
+            const auto values = anchor_table->anchors();
+            if (values.empty()) {
+                if (!had_anchors) {
+                    return;
+                }
+                // When the last table goes away, a missing anchor may stay where the table left it.
+                geometry_valid = false;
+            }
+            // An input can take a new table between two script reads at the same page time. A different
+            // intermediate table also matters for a missing anchor that stays at its last position.
+            if (!hits || !std::equal(values.begin(), values.end(), hits_anchors.begin(), hits_anchors.end())) {
+                hits.reset();
+                cache_time = -1;
+            }
         }
 
         const SceneAnchorTable* anchors() const {
@@ -439,23 +514,27 @@ namespace weft {
         }
 
         // The topmost node at a point of the current scene with the anchors taken last. A point on the View is asked
-        // of the hit map of its rect, built again only when the scene, the anchors or the size changed; one off it
+        // of the hit map of its rect, built again only when the tree, the anchors or the size changed; one off it
         // (a captured pointer's) of the whole scene.
-        NodeIdentity hit_test(float x, float y) {
-            const auto* table = anchors();
-            if (!(x >= 0 && y >= 0 && x <= width && y <= height)) {
-                return geometry->hit_map(current, table).hit(x, y);
-            }
-            const std::uint64_t serial = table ? table->serial() : 0;
+        const std::shared_ptr<const SceneGeometry::HitMap>& viewport_hits() {
             const std::array<float, 4> within{0, 0, width, height};
-            if (!hits || !current.revision || hits_revision != current.revision || hits_anchors != serial ||
-                hits_within != within) {
-                hits = geometry->hit_map(current, table, &within);
-                hits_revision = current.revision;
-                hits_anchors = serial;
+            if (!hits || hits_within != within) {
+                const auto* table = anchors();
+                const auto values = table ? table->anchors() : std::span<const SceneAnchor>{};
+                hits_anchors.assign(values.begin(), values.end());
+                hits = frame_hit_test
+                           ? geometry->viewport_hit_map(current, table, within)
+                           : std::make_shared<const SceneGeometry::HitMap>(geometry->hit_map(current, table, &within));
                 hits_within = within;
             }
-            return hits->hit(x, y);
+            return hits;
+        }
+
+        NodeIdentity hit_test(float x, float y) {
+            if (!(x >= 0 && y >= 0 && x <= width && y <= height)) {
+                return geometry->hit_map(current, anchors()).hit(x, y);
+            }
+            return viewport_hits()->hit(x, y);
         }
 
         // The scene's root in a document snapshot: the node of the root's id or tag.
@@ -495,11 +574,17 @@ namespace weft {
             } catch (...) {
                 scene->reset();
                 current = {};
+                hits.reset();
                 last_dom.reset();
                 geometry_valid = false;
                 throw;
             }
             const auto work = scene->work();
+            // Invalidate on every update, including intermediate DOM reads between two frame publications. The
+            // draw revision also advances for time-only effects, which do not change anything hit testing reads.
+            if (work.tree_changed) {
+                hits.reset();
+            }
             geometry_valid = geometry_valid && !work.geometry_changed;
             if (geometry_valid) {
                 current.elements = std::move(kept);
@@ -579,11 +664,14 @@ namespace weft {
             const std::array<float, 3> size{width, height, scale};
 #if WEFT_DEVTOOLS
             const bool overlay_moved = std::exchange(overlay_changed, false);
+            const bool inspect = inspect_mode;
 #else
             const bool overlay_moved = false;
+            const bool inspect = false;
 #endif
+            const auto map = frame_hit_test ? viewport_hits() : nullptr;
             if (published && current.revision && current.revision == published_revision && size == published_size &&
-                !overlay_moved) {
+                !overlay_moved && map == published_hits.lock()) {
                 return;
             }
             auto scene_copy = std::make_shared<SceneFrame>();
@@ -598,8 +686,10 @@ namespace weft {
                 scene_copy->revision = 0;
             }
 #endif
-            view.shared_->publish(std::make_shared<const ViewFrame>(
-                ViewFrame{std::move(scene_copy), width, height, scale, fonts, runtime_fonts, view.shared_->anchors()}));
+            view.shared_->publish(
+                std::make_shared<const ViewFrame>(ViewFrame{std::move(scene_copy), width, height, scale, fonts,
+                                                            runtime_fonts, view.shared_->anchors(), map, inspect}));
+            published_hits = map;
             published_revision = current.revision;
             published_size = size;
             published = true;
@@ -726,10 +816,10 @@ namespace weft {
             });
             vm.install_layout_host([this](const DomSnapshot& document) {
                 sync_read(*root_of(document));
-                ensure_geometry();
-                if (const auto* table = anchors()) {
+                if (const auto* table = anchors(); table && !table->anchors().empty()) {
                     return geometry->geometry(current, true, table);
                 }
+                ensure_geometry();
                 return current.elements;
             });
             // An element takes the focus where the page renders it: not under display: none, and visible; spatial
@@ -790,32 +880,15 @@ namespace weft {
             hovered = pressed = {};
             anchor_table = nullptr;
             hits.reset();
+            hits_anchors.clear();
             elements.clear();
             elements_valid = false;
             suppress_text = false;
             last_key = {};
         }
 
-        // The ancestors of id and itself in the scene, the root first; empty when the scene lacks it.
         std::vector<const SceneNode*> chain(NodeIdentity id) const {
-            std::vector<const SceneNode*> path;
-            const auto visit = [&](auto&& self, const SceneNode& n) -> bool {
-                path.push_back(&n);
-                if (n.identity == id) {
-                    return true;
-                }
-                for (const auto& c : n.children) {
-                    if (self(self, c)) {
-                        return true;
-                    }
-                }
-                path.pop_back();
-                return false;
-            };
-            if (id.generation) {
-                visit(visit, current.root);
-            }
-            return path;
+            return scene_chain(current.root, id);
         }
 
         // The scene's elements in tree order (SceneElement), listed again when the scene changed.
@@ -2325,6 +2398,7 @@ namespace weft {
         i.faulted = false;
         i.root_selector = page.root.empty() ? "#root" : page.root;
         i.spatial_navigation = page.spatial_navigation;
+        i.frame_hit_test = page.frame_hit_test;
         i.gamepad_held = {};
         i.gamepad_repeat.reset();
         try {
@@ -3165,11 +3239,13 @@ namespace weft {
     ViewTextInput View::text_input() {
         auto& i = *impl_;
         ViewTextInput out;
-        if (!i.loaded || i.faulted || !i.vm.page_focused() || !i.try_flush()) {
+        if (!i.loaded || i.faulted || !i.vm.page_focused()) {
             return out;
         }
+        // The DOM tells us whether an input method is needed. Only a field's bounds and caret
+        // require layout. Polling after a menu key must not force the pending scene to be built.
         const auto [field, state] = i.focused_field();
-        if (!state || !state->editable) {
+        if (!state || !state->editable || !i.try_flush()) {
             return out;
         }
         out.active = true;
@@ -3300,6 +3376,17 @@ namespace weft {
         }
     }
 
+    ViewHit frame_hit(const ViewFrame& frame, float x, float y) {
+        if (!frame.hits || x < 0 || y < 0 || x >= frame.width || y >= frame.height) {
+            return {};
+        }
+        const auto& root = frame.scene->root;
+        if (frame.inspect) {
+            return {root.identity};
+        }
+        return scene_hit(root, root.identity, frame.hits->hit(x, y));
+    }
+
     ViewHit View::hit(float x, float y) {
         auto& i = *impl_;
         if (!std::isfinite(x) || !std::isfinite(y)) {
@@ -3317,21 +3404,7 @@ namespace weft {
         }
 #endif
         i.take_anchors();
-        const auto target = i.hit_test(x, y);
-        const auto path = i.chain(target);
-        // The root and its ancestors are the page, not something on it.
-        if (path.empty() || path.back()->identity == i.root_id) {
-            return out;
-        }
-        out.element = target;
-        for (auto n = path.rbegin(); n != path.rend(); ++n) {
-            const auto cursor = (*n)->style.text(PropertyId::Cursor);
-            if (!cursor.empty() && cursor != "inherit" && cursor != "unset") {
-                out.cursor = cursor;
-                break;
-            }
-        }
-        return out;
+        return scene_hit(i.current.root, i.root_id, i.hit_test(x, y));
     }
 
 #if WEFT_DEVTOOLS
@@ -3436,6 +3509,9 @@ namespace weft {
     }
 
     void View::inspect_pointer_mode(bool on) {
+        if (impl_->frame_hit_test && impl_->inspect_mode != on) {
+            impl_->overlay_changed = true;
+        }
         impl_->inspect_mode = on;
         impl_->inspect_pointer = {};
     }

@@ -5,6 +5,7 @@
 #include "style/style.hpp"
 
 #include <algorithm>
+#include <bit>
 #include <cctype>
 #include <exception>
 #include <stdexcept>
@@ -270,11 +271,13 @@ namespace weft {
         return {*this, *id};
     }
 
-    const CssValue* StyleValues::find(PropertyId id) const {
-        const auto it = std::lower_bound(entries_.begin(), entries_.end(), id, [](const Entry& e, PropertyId value) {
-            return e.first < value;
-        });
-        return it != entries_.end() && it->first == id ? &it->second : nullptr;
+    std::size_t StyleValues::position(PropertyId id) const {
+        const auto word = std::size_t(id) / 64;
+        auto count = std::popcount(present_[word] & (bit(id) - 1));
+        for (std::size_t i = 0; i < word; ++i) {
+            count += std::popcount(present_[i]);
+        }
+        return std::size_t(count);
     }
 
     const CssValue* StyleValues::find(std::string_view name) const {
@@ -293,13 +296,15 @@ namespace weft {
     }
 
     void StyleValues::set(PropertyId id, CssValue value) {
-        const auto it = std::lower_bound(entries_.begin(), entries_.end(), id, [](const Entry& e, PropertyId v) {
-            return e.first < v;
-        });
-        if (it != entries_.end() && it->first == id) {
-            it->second = std::move(value);
+        if (std::size_t(id) >= property_count) {
+            throw std::out_of_range("StyleValues::set");
+        }
+        const auto index = position(id);
+        if (contains(id)) {
+            entries_[index].second = std::move(value);
         } else {
-            entries_.insert(it, {id, std::move(value)});
+            entries_.insert(entries_.begin() + std::ptrdiff_t(index), {id, std::move(value)});
+            present_[std::size_t(id) / 64] |= bit(id);
         }
     }
 
@@ -312,13 +317,11 @@ namespace weft {
     }
 
     bool StyleValues::erase(PropertyId id) {
-        const auto it = std::lower_bound(entries_.begin(), entries_.end(), id, [](const Entry& e, PropertyId v) {
-            return e.first < v;
-        });
-        if (it == entries_.end() || it->first != id) {
+        if (!contains(id)) {
             return false;
         }
-        entries_.erase(it);
+        entries_.erase(entries_.begin() + std::ptrdiff_t(position(id)));
+        present_[std::size_t(id) / 64] &= ~bit(id);
         return true;
     }
 

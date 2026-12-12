@@ -223,6 +223,30 @@ namespace {
             rejected = true;
         }
         require(rejected, "unregistered property set");
+
+        // Exercise every bit, including the word boundaries, with entries on both sides of each change.
+        s.clear();
+        for (auto i = weft::property_count; i-- > 0;) {
+            s.set(weft::PropertyId(i), std::to_string(i));
+        }
+        t = s;
+        for (std::size_t i = 0; i < weft::property_count; i += 3) {
+            require(t.erase(weft::PropertyId(i)), "erase a present bit");
+        }
+        auto moved = std::move(t);
+        require(t.empty() && !t.contains(weft::PropertyId::Width), "a moved style is empty");
+        t.set("width", "14px");
+        require(t.at("width") == "14px", "reuse a moved style");
+        t = std::move(moved);
+        for (std::size_t i = 0; i < weft::property_count; ++i) {
+            const auto id = weft::PropertyId(i);
+            require(s.at(id) == std::to_string(i) && (i % 3 ? t.at(id) == s.at(id) : !t.find(id)),
+                    "a property in a sparse copy");
+            if (!(i % 3)) {
+                t.set(id, s.at(id));
+            }
+        }
+        require(s == t, "restored properties in the same order");
     }
 } // namespace
 

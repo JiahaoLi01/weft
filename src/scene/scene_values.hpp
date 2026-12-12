@@ -139,7 +139,13 @@ namespace weft::scene_values {
 
     // Unitless numbers are accepted as px; em resolves against reference; calc() takes a + b and a - b.
     inline float len(std::string_view input, float reference = 1) {
-        const auto s = css::trim(input);
+        if (input == "0" || input == "0px") {
+            return 0;
+        }
+        if (input == "1" || input == "1px") {
+            return 1;
+        }
+        const auto s = css::trim_view(input);
         if (s.starts_with("calc(")) {
             auto at = s.find(" + ");
             float sign = 1;
@@ -177,7 +183,10 @@ namespace weft::scene_values {
         unsigned k{};
         for (const auto id : {PropertyId::BorderTopLeftRadius, PropertyId::BorderTopRightRadius,
                               PropertyId::BorderBottomRightRadius, PropertyId::BorderBottomLeftRadius}) {
-            r[k++] = std::max(0.f, len(get(s, id, "0"), std::min(w, h)));
+            if (const auto* radius = s.find(id)) {
+                r[k] = std::max(0.f, len(radius->text(), std::min(w, h)));
+            }
+            ++k;
         }
         float factor = 1;
         for (auto q : std::array<std::array<float, 2>, 4>{

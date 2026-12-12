@@ -280,22 +280,33 @@ namespace weft {
         return out;
     }
 
-    bool scene_planes_draw_textures(const ScenePrepared& prepared) {
-        const auto draws = [](const ScenePrepared& nested) {
-            return std::any_of(nested.textures.begin(), nested.textures.end(),
+    namespace {
+        // Kept passes draw their planes and filtered images just once. An effect inside one cannot
+        // be advanced by a change to the outer records, and a host texture can change every draw.
+        bool dynamic_image(const ScenePrepared& image);
+
+        bool has_dynamic_images(const ScenePrepared& pass) {
+            return std::any_of(pass.planes.begin(), pass.planes.end(),
+                               [](const auto& plane) {
+                                   return plane && dynamic_image(*plane);
+                               }) ||
+                   std::any_of(pass.filters.begin(), pass.filters.end(), [](const auto& filter) {
+                       return filter && dynamic_image(*filter->content);
+                   });
+        }
+
+        bool dynamic_image(const ScenePrepared& image) {
+            return std::any_of(image.effects.begin(), image.effects.end(),
+                               [](const auto& effect) {
+                                   return effect.program->animated;
+                               }) ||
+                   std::any_of(image.textures.begin(), image.textures.end(),
                                [](std::uint32_t t) {
                                    return t != 0;
                                }) ||
-                   scene_planes_draw_textures(nested);
-        };
-        return std::any_of(prepared.planes.begin(), prepared.planes.end(),
-                           [&](const auto& plane) {
-                               return plane && draws(*plane);
-                           }) ||
-               std::any_of(prepared.filters.begin(), prepared.filters.end(), [&](const auto& filter) {
-                   return filter && draws(*filter->content);
-               });
-    }
+                   has_dynamic_images(image);
+        }
+    } // namespace
 
     std::uint32_t scene_atlas_page_size(SceneImage::Format format) {
         return std::uint32_t(format == SceneImage::Format::Data ? limits::atlas_page_size
@@ -377,16 +388,7 @@ namespace weft {
         ++work_.atlas_placements;
     }
 
-    std::unique_ptr<ScenePrepared> ScenePreparer::prepare(const SceneFrame& frame, float scale, unsigned width,
-                                                          unsigned height, std::optional<std::array<float, 4>> crop,
-                                                          unsigned view_index, const std::vector<NodeIdentity>& layers,
-                                                          const SceneAnchorTable* anchors, bool defer, bool over) {
-        const auto fallback = [&](const std::string& reason) {
-            ++work_.fallbacks;
-            ++work_.reasons[reason];
-            last_fallback_ = reason;
-            return nullptr;
-        };
+    void ScenePreparer::begin_pass(unsigned view_index) {
         // The atlas regions of images that are gone.
         std::erase_if(placed_, [this](const Placed& placed) {
             if (!placed.image.expired()) {
@@ -412,10 +414,24 @@ namespace weft {
             });
             digests_swept_ = digests_.size();
         }
+    }
+
+    std::unique_ptr<ScenePrepared> ScenePreparer::prepare(const SceneFrame& frame, float scale, unsigned width,
+                                                          unsigned height, std::optional<std::array<float, 4>> crop,
+                                                          unsigned view_index, const std::vector<NodeIdentity>& layers,
+                                                          const SceneAnchorTable* anchors, bool defer, bool over) {
+        const auto fallback = [&](const std::string& reason) {
+            ++work_.fallbacks;
+            ++work_.reasons[reason];
+            last_fallback_ = reason;
+            return nullptr;
+        };
+        begin_pass(view_index);
         const auto svg_builds = svg_.builds();
         const auto svg_reuses = svg_.reuses();
         auto& anchored = anchored_[view_index];
         defer = defer && !crop;
+        const bool keep = defer;
         // A deferred list without layers is kept for patch, listed from a copy of the frame whose nodes its spans
         // name.
         listed_.erase(view_index);
@@ -429,7 +445,7 @@ namespace weft {
         auto compiled = scene_display_list(listed ? listed->frame : frame, layers, &text_, scale, &svg_,
                                            {anchors, &anchored, defer}, {listed ? &listed->spans : nullptr});
         if (defer && compiled.fallback.empty() && !compiled.deferred) {
-            // Anchored subtrees the pass cannot move: placed now, every frame.
+            // Anchored subtrees the pass cannot move: placed now, and again whenever the anchors change.
             compiled = scene_display_list(frame, layers, &text_, scale, &svg_, {anchors, &anchored});
             defer = false;
             listed_.erase(view_index);
@@ -455,10 +471,17 @@ namespace weft {
                 prepared->anchors = compiled.anchors;
                 prepared->runs = compiled.runs;
                 prepared->view = {frame.root.box[2], frame.root.box[3]};
-                prepared->keepable = !scene_planes_draw_textures(*prepared);
                 for (auto& run : prepared->runs) {
                     run.reorderable = reorderable(*prepared, run);
                 }
+            }
+            prepared->keepable = keep && !has_dynamic_images(*prepared);
+            if (prepared->keepable && !defer) {
+                auto& fixed = prepared->fixed_anchors.emplace();
+                if (anchors) {
+                    fixed.table.assign(anchors->anchors().begin(), anchors->anchors().end());
+                }
+                fixed.placed = anchored;
             }
             // The pass's working set: each image once.
             std::map<std::uint64_t, std::size_t> images;
@@ -497,6 +520,13 @@ namespace weft {
             work_.peak_pass_images = std::max(work_.peak_pass_images, images.size());
             work_.peak_pass_image_bytes = std::max(work_.peak_pass_image_bytes, bytes);
             if (listed && prepared->keepable) {
+                if (!compiled.list.effects.empty()) {
+                    for (std::uint32_t i = 0; i < compiled.list.items.size(); ++i) {
+                        if (compiled.list.items[i].kind == Kind::Effect) {
+                            listed->effect_items.push_back(i);
+                        }
+                    }
+                }
                 listed->list = std::move(compiled);
                 listed->scale = scale;
                 listed->width = width;
@@ -672,9 +702,13 @@ namespace weft {
         }
         auto& listed = it->second;
         auto& whole = listed.list;
-        if (!whole.list.effects.empty() || prepared.width != listed.width || prepared.height != listed.height ||
+        if (prepared.width != listed.width || prepared.height != listed.height ||
             !scene_own_equal(listed.frame.root, frame.root)) {
-            return refuse("another root, size or effects");
+            return refuse("another root or size");
+        }
+        const float seconds = float(frame.time_ms / constants::milliseconds_per_second);
+        if (!listed.effect_items.empty() && !std::isfinite(seconds)) {
+            return refuse("invalid effect time");
         }
         std::vector<Changed> changed;
         if (!changed_parts(listed.frame.root, frame.root, listed.spans, changed)) {
@@ -715,7 +749,6 @@ namespace weft {
 
         std::vector<Listing> listings;
         listings.reserve(changed.size());
-        svg_.begin_pass(view_index);
         const float scale = listed.scale;
         const auto anchor_count = std::uint32_t(prepared.anchors.size());
         // What refuses a part without listing it, for every part first: a refusal after listing parts wastes them.
@@ -739,6 +772,11 @@ namespace weft {
                 return refuse("a part at the first item");
             }
             wholes.emplace_back(&part, &span);
+        }
+        // A patch that lists new items may build images of its own indefinitely (e.g. a changing counter).
+        // Age the caches and reclaim expired atlas regions as on a full pass. A clock-only patch needs neither.
+        if (!wholes.empty()) {
+            begin_pass(view_index);
         }
         // Each part listed again, in the shape of the span it replaces.
         for (const auto& [part, span] : wholes) {
@@ -821,6 +859,9 @@ namespace weft {
                         }
                     } else if (item.kind == Kind::Filter) {
                         out.filter = filter(built.list.filters[item.payload], view_index);
+                        if (dynamic_image(*out.filter->content)) {
+                            return refuse("a filtered image follows the frame");
+                        }
                     } else if (item.kind == Kind::Shadow && shows) {
                         out.image = shadow(item, built.list.shadows[item.payload], scale);
                     } else if (item.kind == Kind::Path && out.mask[2] > out.mask[0] && out.mask[3] > out.mask[1]) {
@@ -942,6 +983,16 @@ namespace weft {
                 out.clips.push_back({span.begin[Part::Clips], span.end[Part::Clips]});
             }
         }
+        // A part containing an effect cannot pass patchable(). Outside the parts, only the time in the effect's
+        // record follows the frame. Commit it after all checks, including it in the uploads of every buffered slot.
+        for (const auto i : listed.effect_items) {
+            auto& effect = whole.list.effects[whole.list.items[i].payload];
+            if (effect.time != seconds) {
+                effect.time = seconds;
+                prepared.pass.records[i].extra[0] = seconds;
+                out.records.push_back({i, i + 1});
+            }
+        }
         // The nodes on the way keep their spans under their new storage.
         for (const auto& part : changed) {
             if (!part.whole) {
@@ -981,6 +1032,17 @@ namespace weft {
 
     bool ScenePreparer::place(const ScenePrepared& prepared, unsigned view_index, const SceneAnchorTable* anchors,
                               SceneAnchorFrame& frame) {
+        if (const auto& fixed = prepared.fixed_anchors) {
+            const auto table = anchors ? anchors->anchors() : std::span<const SceneAnchor>{};
+            if (!std::equal(table.begin(), table.end(), fixed->table.begin(), fixed->table.end()) ||
+                anchored_[view_index] != fixed->placed) {
+                return false;
+            }
+            // The records already include these transforms. Leave the placement history intact.
+            frame.anchors.clear();
+            frame.order.clear();
+            return true;
+        }
         // Each element's anchor, as the list resolves it, and its map; what they took, for missing: stay (kept once
         // the order is known: an anchor taken from what the last frame placed lives in that).
         auto& last = anchored_[view_index];
@@ -1060,6 +1122,7 @@ namespace weft {
         const auto& n = *raster.source;
         const float margin = limits::image_margin + raster.overhang;
         std::optional<float> phase;
+        float baseline{};
         std::array<float, 2> shift{};
         // A layer by its node; text by its source alone, so that the same text of another node shares the image.
         std::array<std::uint64_t, 5> id{view_index, n.identity.view_epoch, n.identity.slot, n.identity.generation,
@@ -1084,19 +1147,26 @@ namespace weft {
             // keeps the baseline on a row of its own wherever the item lies), and each glyph's pen on a quarter of a
             // pixel, from where the item lies across a pixel in steps of text_phase_steps (scene_text_place).
             const auto& m = item.transform;
+            std::array<float, 2> corner{};
             if (raster.still && m[0] == 1 && m[1] == 0 && m[2] == 0 && m[3] == 1 && !item.anchor) {
-                const std::array<float, 2> corner{(m[4] - margin) * scale, (m[5] - margin) * scale};
-                const auto place = scene_text_place(corner, scene_text_baseline(text_, n, scale, margin));
-                phase = place.phase;
-                shift = {(place.corner[0] - corner[0]) / scale, (place.corner[1] - corner[1]) / scale};
+                // The image depends on the horizontal phase only. Its vertical placement can wait until
+                // we know whether the cache already has the shaped text's baseline.
+                corner = {(m[4] - margin) * scale, (m[5] - margin) * scale};
+                const float horizontal = scene_text_place(corner, 0).phase;
+                phase = horizontal;
                 source.push_back('\1');
-                source.append(reinterpret_cast<const char*>(&place.phase), sizeof place.phase);
+                source.append(reinterpret_cast<const char*>(&horizontal), sizeof horizontal);
             }
-            if (const auto* cached = texts_.find(source)) {
+            const auto* cached = texts_.find(source);
+            if (phase && (!cached || cached->on_pixels)) {
+                // A layout-supplied run already carries its metrics. Otherwise the image key includes
+                // all shaping inputs, the font catalog, the box, the scale and the margin.
+                baseline = cached && !n.text_run ? cached->baseline : scene_text_baseline(text_, n, scale, margin);
+                const auto place = scene_text_place(corner, baseline);
+                shift = {(place.corner[0] - corner[0]) / scale, (place.corner[1] - corner[1]) / scale};
+            }
+            if (cached) {
                 ++work_.text_reuses;
-                if (!cached->on_pixels) {
-                    shift = {};
-                }
                 work_.text_on_pixels += cached->on_pixels;
                 return {cached->image, nullptr, shift};
             }
@@ -1244,7 +1314,7 @@ namespace weft {
             ++work_.text_builds;
             place(image);
             const auto evictions = texts_.evictions();
-            texts_.put(source, {image, phase.has_value()}, bytes);
+            texts_.put(source, {image, phase.has_value(), baseline}, bytes);
             work_.image_evictions += texts_.evictions() - evictions;
             work_.text_on_pixels += phase.has_value();
             return {std::move(image), nullptr, shift};

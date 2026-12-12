@@ -360,7 +360,11 @@ namespace weft {
 
     std::string scene_clip_path_value(const StyleValues& style) {
         for (const auto id : {PropertyId::ClipPath, PropertyId::WebkitClipPath}) {
-            auto v = css::trim(style.text(id, "none"));
+            const auto* value = style.find(id);
+            if (!value) {
+                continue;
+            }
+            auto v = css::trim(value->text());
             if (!v.empty() && v != "none") {
                 return v;
             }

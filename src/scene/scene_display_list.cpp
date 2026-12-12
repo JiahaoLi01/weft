@@ -529,7 +529,7 @@ namespace weft {
             // a clip-path of one user-space rectangle, the element's text, fill and stroke, then its children.
             auto svg = [&](auto&& self, const SceneNode& c, Matrix parent, std::array<float, 4> clip, Chain chain,
                            const SceneNode& root) -> void {
-                if (get(c.style, PropertyId::Display) == "none" || c.tag == "defs" || c.tag == "clipPath") {
+                if (c.style.text(PropertyId::Display) == "none" || c.tag == "defs" || c.tag == "clipPath") {
                     return;
                 }
                 if (list.items.size() > constants::scene::max_display_list_items) {
@@ -559,7 +559,7 @@ namespace weft {
                     return;
                 }
                 if (!kept) {
-                    taken.opacity = std::clamp(len(get(c.style, PropertyId::Opacity, "1")), 0.f, 1.f);
+                    taken.opacity = std::clamp(len(c.style.text(PropertyId::Opacity, "1")), 0.f, 1.f);
                 }
                 const float opacity = kept ? kept->opacity : taken.opacity;
                 // clip-path="url(#id)" of one user-space rectangle, as in the reference raster.
@@ -630,26 +630,26 @@ namespace weft {
                         // Placed as the reference raster places it: x and y with dy, text-anchor, and the baseline
                         // (or the middle, for a central dominant-baseline) on y.
                         const auto metrics = text->measure(c.text, c.style);
-                        const float size = len(get(c.style, PropertyId::FontSize, constants::default_font_size));
+                        const float size = len(c.style.text(PropertyId::FontSize, constants::default_font_size));
                         float x = c.attributes.contains("x") ? len(c.attributes.at("x")) : 0;
                         float y = c.attributes.contains("y") ? len(c.attributes.at("y")) : 0;
                         if (c.attributes.contains("dy")) {
                             y += len(c.attributes.at("dy"), size);
                         }
-                        const auto anchor = get(c.style, PropertyId::TextAnchor, "start");
+                        const auto anchor = c.style.text(PropertyId::TextAnchor, "start");
                         if (anchor == "middle") {
                             x -= metrics.width / 2;
                         } else if (anchor == "end") {
                             x -= metrics.width;
                         }
-                        y -= get(c.style, PropertyId::DominantBaseline) == "central" ? metrics.height / 2
+                        y -= c.style.text(PropertyId::DominantBaseline) == "central" ? metrics.height / 2
                                                                                      : metrics.baseline;
                         taken.text_at = {x, y};
                         taken.text_metrics = metrics;
                         taken.text_fill = color(get(c.style, PropertyId::Fill, "#000000"), c.style);
                         // fill-opacity scales the text's fill as it does a shape's (SVG 2 §13.2): text at 0 paints
                         // nothing.
-                        taken.text_fill[3] *= std::clamp(len(get(c.style, PropertyId::FillOpacity, "1")), 0.f, 1.f);
+                        taken.text_fill[3] *= std::clamp(len(c.style.text(PropertyId::FillOpacity, "1")), 0.f, 1.f);
                         // Glyph outlines as a path, drawn under the whole transform like any SVG shape; text with
                         // color glyphs stays an image.
                         if (taken.text_fill[3] > 0) {
@@ -660,12 +660,12 @@ namespace weft {
                         const auto fill = get(c.style, PropertyId::Fill, constants::default_color);
                         if (fill != "none" && c.tag != "line") {
                             taken.fill = color(fill, c.style);
-                            taken.fill[3] *= std::clamp(len(get(c.style, PropertyId::FillOpacity, "1")), 0.f, 1.f);
+                            taken.fill[3] *= std::clamp(len(c.style.text(PropertyId::FillOpacity, "1")), 0.f, 1.f);
                         }
                         const auto stroke = get(c.style, PropertyId::Stroke, "none");
                         if (stroke != "none") {
                             taken.stroke = color(stroke, c.style);
-                            taken.stroke[3] *= std::clamp(len(get(c.style, PropertyId::StrokeOpacity, "1")), 0.f, 1.f);
+                            taken.stroke[3] *= std::clamp(len(c.style.text(PropertyId::StrokeOpacity, "1")), 0.f, 1.f);
                             taken.stroke_style = scene_svg_stroke(c.style);
                         }
                         taken.path = std::move(path);
@@ -917,7 +917,7 @@ namespace weft {
                 }
                 // A box of no area paints nothing of its own; what overflows it still shows (scene_shows_overflow).
                 const bool empty = n.box[2] <= 0 || n.box[3] <= 0;
-                if (get(n.style, PropertyId::Display) == "none" || (empty && !scene_shows_overflow(n))) {
+                if (n.style.text(PropertyId::Display) == "none" || (empty && !scene_shows_overflow(n))) {
                     return;
                 }
                 // visibility: hidden paints nothing of its own either, its text included; its children paint by their
@@ -1263,7 +1263,7 @@ namespace weft {
                     })) {
                     throw std::invalid_argument("dotted or dashed border with rounded corners");
                 }
-                float opacity = std::clamp(len(get(n.style, PropertyId::Opacity, "1")), 0.f, 1.f);
+                float opacity = std::clamp(len(n.style.text(PropertyId::Opacity, "1")), 0.f, 1.f);
                 if (n.paint && n.paint->values[constants::scene::paint_slot_opacity]) {
                     opacity = std::clamp(float(n.paint->values[constants::scene::paint_slot_opacity]->scalar.absolute +
                                                n.paint->values[constants::scene::paint_slot_opacity]->scalar.relative),
@@ -1723,8 +1723,8 @@ namespace weft {
                         clip = bound(clip, m, {0, 0, item.width, item.height});
                         chain = add_local(chain, m, {0, 0, item.width, item.height}, box.radii, box.radii);
                     }
-                } else if (get(n.style, PropertyId::Overflow) == "hidden" ||
-                           get(n.style, PropertyId::Overflow) == "auto") {
+                } else if (n.style.text(PropertyId::Overflow) == "hidden" ||
+                           n.style.text(PropertyId::Overflow) == "auto") {
                     // Content clips to the padding box with its inner corners; under a rotation or skew, in the box's
                     // own space, and the target-space clip keeps only its bounding rectangle.
                     const auto padding = scene_values::padding_box(n.style, item.width, item.height);

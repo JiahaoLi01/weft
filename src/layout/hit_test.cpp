@@ -27,15 +27,6 @@ namespace weft {
             return outline.evenodd ? (crossings % 2) != 0 : winding != 0;
         }
 
-        double segment_distance(Point p, Point a, Point b) {
-            const double dx = b[0] - a[0];
-            const double dy = b[1] - a[1];
-            const double length2 = dx * dx + dy * dy;
-            const double t =
-                length2 > 0 ? std::clamp(((p[0] - a[0]) * dx + (p[1] - a[1]) * dy) / length2, 0.0, 1.0) : 0;
-            return std::hypot(p[0] - (a[0] + t * dx), p[1] - (a[1] + t * dy));
-        }
-
         // Stroke containment on the flattened figures: segments within half the width, round joins, butt/square/
         // round caps at open ends and dash ends, dashes walked along each figure.
         bool stroke_contains(const HitOutline& outline, const HitStroke& stroke, Point p) {
@@ -65,19 +56,20 @@ namespace weft {
                     return false;
                 }
                 const double t = ((p[0] - a[0]) * dx + (p[1] - a[1]) * dy) / length2;
-                return t >= 0 && t <= 1 && segment_distance(p, a, b) <= half;
+                return t >= 0 && t <= 1 && std::hypot(p[0] - (a[0] + t * dx), p[1] - (a[1] + t * dy)) <= half;
             };
             for (const auto& f : outline.figures) {
-                std::vector<Point> v = f.points;
-                if (f.closed && !v.empty()) {
-                    v.push_back(v.front());
-                }
-                if (v.size() < 2) {
+                const auto& v = f.points;
+                if (v.empty() || (!f.closed && v.size() == 1)) {
                     continue;
                 }
+                const auto segments = f.closed ? v.size() : v.size() - 1;
+                const auto end = [&](std::size_t i) {
+                    return i + 1 == v.size() ? v.front() : v[i + 1];
+                };
                 if (stroke.dashes.empty()) {
-                    for (std::size_t i = 0; i + 1 < v.size(); ++i) {
-                        if (segment_hit(v[i], v[i + 1])) {
+                    for (std::size_t i = 0; i < segments; ++i) {
+                        if (segment_hit(v[i], end(i))) {
                             return true;
                         }
                         // Joins between segments (round).
@@ -109,9 +101,9 @@ namespace weft {
                     dash = (dash + 1) % stroke.dashes.size();
                 }
                 double left = stroke.dashes[dash] - phase;
-                for (std::size_t i = 0; i + 1 < v.size(); ++i) {
+                for (std::size_t i = 0; i < segments; ++i) {
                     Point a = v[i];
-                    const Point b = v[i + 1];
+                    const Point b = end(i);
                     double remaining = std::hypot(b[0] - a[0], b[1] - a[1]);
                     const Point direction{b[0] - a[0], b[1] - a[1]};
                     while (remaining > 0) {
@@ -136,6 +128,23 @@ namespace weft {
         }
     } // namespace
 
+    void HitOutline::measure() {
+        flat_bounds.reset();
+        for (const auto& figure : figures) {
+            for (const auto& p : figure.points) {
+                if (!flat_bounds) {
+                    flat_bounds = std::array{p[0], p[1], p[0], p[1]};
+                } else {
+                    auto& b = *flat_bounds;
+                    b[0] = std::min(b[0], p[0]);
+                    b[1] = std::min(b[1], p[1]);
+                    b[2] = std::max(b[2], p[0]);
+                    b[3] = std::max(b[3], p[1]);
+                }
+            }
+        }
+    }
+
     bool hit_contains(const HitShape& shape, double x, double y) {
         const auto& r = shape.rect;
         switch (shape.kind) {
@@ -146,9 +155,11 @@ namespace weft {
             case HitShape::Kind::Rounded:
                 return contains_rounded(shape.rounded, float(x), float(y));
             case HitShape::Kind::Fill:
-                return shape.outline && fill_contains(*shape.outline, {x, y});
+                return shape.outline && shape.outline->may_contain(x, y) && fill_contains(*shape.outline, {x, y});
             case HitShape::Kind::Stroke:
-                return shape.outline && stroke_contains(*shape.outline, shape.stroke, {x, y});
+                // A full width also covers the diagonal of a rotated square cap.
+                return shape.outline && shape.outline->may_contain(x, y, shape.stroke.width) &&
+                       stroke_contains(*shape.outline, shape.stroke, {x, y});
         }
         return false;
     }
@@ -164,9 +175,10 @@ namespace weft {
                 continue;
             }
             const auto p = area.inverse.point(x, y);
-            if (std::none_of(area.shapes.begin(), area.shapes.end(), [&](const auto& shape) {
-                    return hit_contains(shape, p[0], p[1]);
-                })) {
+            if (std::none_of(areas.shapes.begin() + std::ptrdiff_t(area.first),
+                             areas.shapes.begin() + std::ptrdiff_t(area.end), [&](const auto& shape) {
+                                 return hit_contains(shape, p[0], p[1]);
+                             })) {
                 continue;
             }
             bool inside = true;

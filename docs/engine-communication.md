@@ -41,6 +41,7 @@ weft_view_create(runtime, &view_desc, &view);
 | `WEFT_PAGE_FORGIVING_CSS` | 启用浏览器风格宽容 CSS 模式：支持 `@layer`、`@media`、`@supports`、`@property`、CSS 嵌套与 Selectors 4，遇到超出场景子集的声明时丢弃并输出诊断而非拒绝页面（推荐用于 Tailwind 等构建产物） |
 | `WEFT_PAGE_WEB_PLATFORM` | 启用完整 Web 平台接口：`console`（转为诊断输出）、`localStorage`/`sessionStorage`、`dataset`、`matchMedia`、`IntersectionObserver`、`requestIdleCallback`、`focus()`/`blur()` 等 |
 | `WEFT_PAGE_SPATIAL_NAVIGATION` | 启用方向键与手柄空间导航：自动按几何位置在可交互元素间移动焦点，并同步悬停状态与滚屏 |
+| `WEFT_PAGE_FRAME_HIT_TEST` | 发布帧时构建只读命中区域，供其他线程按帧查询元素和光标。默认关闭 |
 
 ### 资源加载与持久化存储
 
@@ -120,6 +121,7 @@ Weft 不拦截操作系统消息，所有输入由宿主按需注入，并返回
 ### 指针、滚轮与命中测试
 
 - **快速透传判定**：调用 `weft_view_hit_test(runtime, view, x, y, &hit)` 可在逻辑线程查询指定坐标下是否存在可交互 UI 元素及其 CSS `cursor` 类型，用于决定鼠标与滚轮应交给 UI 还是透传给游戏视角控制。
+- **按帧透传判定**可在任意线程调用 `weft_view_frame_hit_test(frame, x, y, &hit)`。坐标使用该帧的逻辑像素，视口外视为未命中。查询只读已发布的场景与当时的锚点，不执行脚本，也不刷新布局。未启用 `WEFT_PAGE_FRAME_HIT_TEST` 的帧返回 `WEFT_UNAVAILABLE`。事件仍由所有者线程通过 `weft_view_pointer` 派发到最新页面。
 - **事件注入**：通过 `weft_view_pointer` 注入移动、按下、抬起、离开与滚轮事件；自动合成浏览器语义的 `pointer*`/`mouse*`/`click`/`dblclick` 序列及可滚动容器滚轮行为。
 
 ### 多点触控（移动端）

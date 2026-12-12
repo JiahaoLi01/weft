@@ -301,6 +301,15 @@ namespace weft {
         std::vector<SceneListAnchor> anchors;
         std::vector<SceneListRun> runs;
         std::array<float, 2> view{};
+
+        // A backdrop or effect inside an anchored subtree needs its final location at preparation. This pass
+        // can be reused only while both the host table and the history used by missing: stay still match.
+        struct FixedAnchors {
+            std::vector<SceneAnchor> table;
+            std::vector<ScenePlacedAnchor> placed;
+        };
+
+        std::optional<FixedAnchors> fixed_anchors;
         bool keepable{};
         // Drawn over what the target holds (SceneTargetStart::over): the page's root background is a box, not the
         // pass's clear.
@@ -323,10 +332,6 @@ namespace weft {
     // Whether the texture bound to each name of a prepared pass has rows that start at the bottom (false when unbound):
     // its records sample them flipped, so a kept pass draws again only for the same.
     std::vector<bool> scene_texture_flips(const ScenePrepared& prepared, std::span<const SceneTexture> textures);
-
-    // Whether a pass draws a host texture inside one of its planes or filtered images, at any depth: a kept pass draws
-    // their content once, which would keep a texture's content of that frame.
-    bool scene_planes_draw_textures(const ScenePrepared& prepared);
 
     // How a pass starts on its target: it replaces what the target holds (the probes' targets: the page's root
     // background folded into the clear), or it draws over it, as a host's frame (a game's) is drawn over, first
@@ -426,11 +431,11 @@ namespace weft {
         // subtrees of frame whose storage differs from the last listed frame's (SceneChildren) are listed again in
         // their elements' context (scene_display_list's part), and their items, rounded clips, records, masks and
         // images replace those of the elements they replace. Returns what it wrote, or nullopt (prepared unchanged)
-        // where the pass must be prepared anew: another root, children in another order or z-index, a list of the
-        // view with effects, an anchoring or backdrop filter added or gone, a part that lists other items (in number,
+        // where the pass must be prepared anew: another root, children in another order or z-index, an anchoring
+        // or backdrop filter added or gone, a part that lists other items (in number,
         // kind or payload) or anything but boxes, text, shadows, paths, filtered images and groups, an image that moves
         // batches (to another atlas page, on or off the atlas), or a part at the list's first item (which may be the
-        // clear).
+        // clear). Effects outside the changed parts take the new frame time in their existing records.
         std::optional<ScenePatch> patch(ScenePrepared& prepared, const SceneFrame& frame, unsigned view_index,
                                         const SceneAnchorTable* anchors);
 
@@ -451,7 +456,8 @@ namespace weft {
             listed_.erase(view_index);
         }
 
-        // Places a keepable pass's anchored elements by anchors, as the list would place them, into frame; false when
+        // Places a keepable pass's anchored elements by anchors, as the list would place them, into frame; false
+        // when a pass with fixed anchors needs placing again or when
         // they are to be ordered otherwise than a batch of the pass can draw (prepare the frame again).
         bool place(const ScenePrepared& prepared, unsigned view_index, const SceneAnchorTable* anchors,
                    SceneAnchorFrame& frame);
@@ -503,6 +509,7 @@ namespace weft {
         struct Text {
             std::shared_ptr<const SceneImage> image;
             bool on_pixels{};
+            float baseline{};
         };
 
         // Text images by paint source (scene_paint_source_key), scale and margin, whatever node they come from, and for
@@ -557,12 +564,17 @@ namespace weft {
             SceneFrame frame;
             SceneDisplayList list;
             SceneListSpans spans;
+            // Item indices, stable across patches: a part containing an effect is never replaced in place.
+            std::vector<std::uint32_t> effect_items;
             float scale{};
             unsigned width{};
             unsigned height{};
         };
 
         std::unordered_map<unsigned, Listed> listed_;
+
+        // Start a full or partial listing, with a new generation for its cached images.
+        void begin_pass(unsigned view_index);
 
         // Places a new text, shadow or path image on its format's atlas when it is small enough and a page has room.
         void place(const std::shared_ptr<SceneImage>& image);

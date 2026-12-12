@@ -161,15 +161,29 @@ namespace weft {
         };
 
         StyleValues() = default;
+        StyleValues(const StyleValues&) = default;
+
+        StyleValues(StyleValues&& other) noexcept
+            : entries_(std::move(other.entries_)), present_(std::exchange(other.present_, {})) {
+        }
+
+        StyleValues& operator=(StyleValues other) noexcept {
+            entries_.swap(other.entries_);
+            present_ = other.present_;
+            return *this;
+        }
+
         // Name and text pairs, like a string map literal: {{"display", "flex"}, {"gap", "4px"}}.
         StyleValues(std::initializer_list<std::pair<std::string_view, std::string_view>> entries);
 
-        const CssValue* find(PropertyId) const;
+        const CssValue* find(PropertyId id) const {
+            return contains(id) ? &entries_[position(id)].second : nullptr;
+        }
         // nullptr also for a name outside the registry.
         const CssValue* find(std::string_view name) const;
 
         bool contains(PropertyId id) const {
-            return find(id) != nullptr;
+            return std::size_t(id) < property_count && (present_[std::size_t(id) / 64] & bit(id));
         }
 
         bool contains(std::string_view name) const {
@@ -202,6 +216,7 @@ namespace weft {
 
         void clear() {
             entries_.clear();
+            present_ = {};
         }
 
         std::size_t size() const {
@@ -223,7 +238,15 @@ namespace weft {
         friend bool operator==(const StyleValues&, const StyleValues&) = default;
 
     private:
+        // Most lookups during layout and hit testing ask for an absent property. Check its bit first.
+        // The number of preceding set bits gives its position in the dense, ordered entries.
+        static std::uint64_t bit(PropertyId id) {
+            return std::uint64_t{1} << (std::size_t(id) % 64);
+        }
+
+        std::size_t position(PropertyId id) const;
         std::vector<Entry> entries_;
+        std::array<std::uint64_t, (property_count + 63) / 64> present_{};
     };
 
     namespace css {

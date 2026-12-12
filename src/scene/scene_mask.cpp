@@ -57,8 +57,13 @@ namespace weft {
     } // namespace
 
     std::string scene_mask_value(const StyleValues& style) {
-        auto v = css::trim(style.text(PropertyId::MaskImage, "none"));
-        return v.empty() ? std::string("none") : v;
+        if (const auto* value = style.find(PropertyId::MaskImage)) {
+            auto v = css::trim(value->text());
+            if (!v.empty()) {
+                return v;
+            }
+        }
+        return "none";
     }
 
     std::optional<std::string> scene_mask_url(const StyleValues& style) {

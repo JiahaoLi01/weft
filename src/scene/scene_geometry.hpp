@@ -76,11 +76,17 @@ namespace weft {
         // what they would hit.
         HitMap hit_map(const SceneFrame& frame, const SceneAnchorTable* anchors = nullptr,
                        const std::array<float, 4>* within = nullptr);
+        // The View keeps immutable maps with published frames. While one survives, a later map can
+        // reuse its areas for unchanged, unanchored subtrees.
+        std::shared_ptr<const HitMap> viewport_hit_map(const SceneFrame& frame, const SceneAnchorTable* anchors,
+                                                       const std::array<float, 4>& within);
         NodeIdentity hit_test(const SceneFrame& frame, float x, float y, const SceneAnchorTable* anchors = nullptr);
         // The node's CSS transform as {m11, m12, m21, m22, dx, dy}, without transform-origin.
         std::array<double, 6> transform_matrix(const SceneNode& node) const;
 
     private:
+        void build_hits(HitMap& out, const SceneFrame& frame, const SceneAnchorTable* anchors,
+                        const std::array<float, 4>* within, const std::shared_ptr<const HitMap>& storage);
         struct Impl;
         std::unique_ptr<Impl> impl_;
     };

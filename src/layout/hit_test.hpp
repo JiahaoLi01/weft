@@ -25,6 +25,16 @@ namespace weft {
 
         std::vector<Figure> figures;
         bool evenodd{};
+
+        // Optional, in local coordinates. Compute once after flattening a reusable outline.
+        void measure();
+
+        bool may_contain(double x, double y, double outset = 0) const {
+            return !flat_bounds || (x >= (*flat_bounds)[0] - outset && y >= (*flat_bounds)[1] - outset &&
+                                    x <= (*flat_bounds)[2] + outset && y <= (*flat_bounds)[3] + outset);
+        }
+
+        std::optional<std::array<double, 4>> flat_bounds;
     };
 
     // An outline's stroke as SVG paints it: width, caps at open and dash ends, round joins, dashes from the offset.
@@ -83,17 +93,25 @@ namespace weft {
         };
 
         // One painted area: the point mapped into its coordinates must fall in one of its shapes.
+        // Store the shapes together for the entire map: most areas have just one.
         struct Area {
             // The caller's index of what was hit.
             std::size_t target{};
             geometry::Plane inverse;
-            std::vector<HitShape> shapes;
+            std::size_t first{};
+            std::size_t end{};
             // Innermost clip of the area's chain.
             std::size_t clip{none};
         };
 
         std::vector<Area> areas;
+        std::vector<HitShape> shapes;
         std::vector<Clip> clips;
+
+        void add_area(std::size_t target, const geometry::Plane& inverse, HitShape shape, std::size_t clip) {
+            shapes.push_back(std::move(shape));
+            areas.push_back({target, inverse, shapes.size() - 1, shapes.size(), clip});
+        }
 
         // Appends a clip below `parent` and returns its index.
         std::size_t add_clip(const geometry::Plane& inverse, HitShape shape, std::size_t parent) {

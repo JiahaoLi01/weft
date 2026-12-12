@@ -1463,23 +1463,29 @@ namespace weft {
         if (!scene_orders_children(n)) {
             return out;
         }
-        std::vector<int> order(out.size());
-        bool reordered{};
+        std::vector<int> order;
         for (std::size_t i = 0; i < out.size(); ++i) {
             const auto& c = n.children[i];
             const auto* v = c.style.find(PropertyId::Order);
+            if (!v) {
+                continue;
+            }
             const auto position = c.style.text(PropertyId::Position, "static");
-            if (!v || position == "absolute" || position == "fixed") {
+            if (position == "absolute" || position == "fixed") {
                 continue;
             }
             const auto value = css::parse_integer(trim(v->text()));
             if (!value) {
                 fail("order " + v->text() + " outside scene profile");
             }
-            order[i] = *value;
-            reordered = reordered || *value != 0;
+            if (*value != 0 && out.size() > 1) {
+                if (order.empty()) {
+                    order.resize(out.size());
+                }
+                order[i] = *value;
+            }
         }
-        if (reordered) {
+        if (!order.empty()) {
             std::stable_sort(out.begin(), out.end(), [&](std::size_t a, std::size_t b) {
                 return order[a] < order[b];
             });
@@ -1866,11 +1872,11 @@ namespace weft {
             std::optional<float> min_content;
         };
 
-        // The contexts layout reached through their roots' storage, from frame to frame by that storage, which an
-        // entry holds (so its key stays that node): equal handles hold equal subtrees (SceneChildren), so a root of the
-        // same storage has the same content and lines at a width. An entry goes when nothing else holds its root.
+        // Only the solver's own immutable subtrees can return to layout. The run holds the root while using
+        // its context, and the retained scene holds it between runs. A cache handle here would keep a retired
+        // subtree alive for the display cache, which would in turn keep it alive for us.
         struct KeptContext {
-            SceneChildren::Handle root;
+            std::weak_ptr<const SceneNode> root;
             InlineContext context;
         };
 
@@ -1878,7 +1884,7 @@ namespace weft {
 
         void sweep_contexts() {
             std::erase_if(kept_contexts, [](const auto& entry) {
-                return entry.second.root.use_count() <= 1;
+                return entry.second.root.expired();
             });
         }
 
@@ -2607,7 +2613,7 @@ namespace weft {
                 if (!effects) {
                     fail("-weft-effect(" + name + ") without registered effects");
                 }
-                out.effect = effects->resolve(name, c.custom_properties);
+                out.effect = effects->resolve(name, c.custom_properties.values());
                 if (out.effect->program->animated) {
                     animated = true;
                     work.paint_changed = true;
@@ -3266,7 +3272,7 @@ namespace weft {
                     })) {
                     fail("-weft-particles takes none or one particle name");
                 }
-                stream = particles->resolve(value, c.custom_properties);
+                stream = particles->resolve(value, c.custom_properties.values());
                 // A stream of no particles is none.
                 if (!(stream->emitter.rate > 0)) {
                     stream.reset();
@@ -3297,7 +3303,7 @@ namespace weft {
                 bool flies{};
                 for (const auto& b : bursts->second) {
                     State::Emission e;
-                    e.emitter = particles->resolve(b.name, c.custom_properties);
+                    e.emitter = particles->resolve(b.name, c.custom_properties.values());
                     e.kind = Kind::Burst;
                     e.start = now;
                     e.count = b.burst.count;
@@ -3542,6 +3548,7 @@ namespace weft {
                     place_flights(placed);
                     root = std::make_shared<const SceneNode>(std::move(placed));
                 }
+                work.tree_changed = root != retained;
                 retained = std::move(root);
                 built = stamp;
                 if (previous_dom) {
@@ -3649,6 +3656,14 @@ namespace weft {
             return p == "absolute" || p == "fixed";
         }
 
+        // Measurements shared by runs that lay out the same inline box or table cell within one layout.
+        // The node, its style and all its children are immutable for their lifetime here.
+        struct LocalInline {
+            InlineContext context;
+            std::optional<IntrinsicWidths> cell_widths;
+            std::optional<SceneAtomicExtent> rigid_table;
+        };
+
         // Layout output by node while a frame is laid out: the tree stays as it is until layout_frame writes what
         // changed (apply_layout), so subtrees whose layout did not change keep their storage. A node layout does not
         // reach keeps its own.
@@ -3660,6 +3675,17 @@ namespace weft {
             // The node's SceneNode::scroll_shift: zero where layout writes its box, its parent's position once
             // scroll_content moved it.
             std::array<float, 2> shift{};
+            // Within this layout, an atomic inline may be measured at several widths before being placed.
+            // Only the last width still has its boxes in laid. The line cache, by contrast, is per width.
+            std::optional<float> atomic_width;
+            std::unique_ptr<LocalInline> local;
+
+            LocalInline& inline_data() {
+                if (!local) {
+                    local = std::make_unique<LocalInline>();
+                }
+                return *local;
+            }
         };
 
         std::unordered_map<const SceneNode*, LaidOut> laid;
@@ -3668,7 +3694,7 @@ namespace weft {
         LaidOut& laid_out(const SceneNode& n) {
             auto [it, fresh] = laid.try_emplace(&n);
             if (fresh) {
-                it->second = {n.box, n.lines, n.fragments, n.scrolled, n.scroll_shift};
+                it->second = {n.box, n.lines, n.fragments, n.scrolled, n.scroll_shift, {}, {}};
             }
             return it->second;
         }
@@ -3681,6 +3707,11 @@ namespace weft {
         // Clears the layout of a subtree whose boxes the lines of an inline formatting context place.
         void clear_layout(const SceneNode& n) {
             auto& out = laid[&n];
+            // An outer inline can be measured several times. Its lines position an inner atomic box,
+            // but never lay out its contents. Keep those until the inner box needs a different width.
+            if (out.atomic_width) {
+                return;
+            }
             out.box = {};
             out.lines.clear();
             out.fragments.clear();
@@ -4422,13 +4453,17 @@ namespace weft {
                     auto& cell = r.cells[k];
                     const auto& cs = cell.node->style;
                     // A cell lays its content out as a block container does (a block formatting context).
-                    SceneStyle measured = cs;
-                    for (const auto id :
-                         {PropertyId::Width, PropertyId::MinWidth, PropertyId::MaxWidth, PropertyId::Height}) {
-                        measured.erase(id);
+                    auto& measured = laid_out(*cell.node).inline_data().cell_widths;
+                    if (!measured) {
+                        SceneStyle style = cs;
+                        for (const auto id :
+                             {PropertyId::Width, PropertyId::MinWidth, PropertyId::MaxWidth, PropertyId::Height}) {
+                            style.erase(id);
+                        }
+                        style[PropertyId::Display] = "block";
+                        measured = intrinsic_widths(*cell.node, style);
                     }
-                    measured[PropertyId::Display] = "block";
-                    const auto content = intrinsic_widths(*cell.node, measured);
+                    const auto content = *measured;
                     const float h_edges = border_width(cs, 1, base) + border_width(cs, 3, base) +
                                           layout_unit(edge_length(cs, PropertyId::PaddingLeft, base)) +
                                           layout_unit(edge_length(cs, PropertyId::PaddingRight, base));
@@ -4576,12 +4611,29 @@ namespace weft {
             e.width = used;
             e.height = height;
             e.baseline = baseline;
+            // When the grid cannot shrink, only percentages on the table, rows and cells can
+            // still depend on the outer width. Descendants are sized from the fixed columns.
+            const auto independent = [](const SceneNode& n) {
+                return std::none_of(n.style.begin(), n.style.end(), [](const auto& value) {
+                    return value.second.text().find('%') != std::string_view::npos;
+                });
+            };
+            if (grid_min == grid_max && independent(table) &&
+                std::all_of(rows.begin(), rows.end(), [&](const Row& row) {
+                    return independent(*row.node) &&
+                           std::all_of(row.cells.begin(), row.cells.end(), [&](const Cell& c) {
+                               return independent(*c.node);
+                           });
+                })) {
+                out.inline_data().rigid_table = e;
+            }
             return e;
         }
 
         // Lays out an atomic inline's subtree, shrunk to fit the available width, and returns its extents; its box
         // is placed later.
         SceneAtomicExtent lay_out_atomic(const SceneNode& node, float available) {
+            laid_out(node).atomic_width = available;
             SceneAtomicExtent e;
             const float base = std::isfinite(available) ? available : 0;
             e.margin = {edge_length(node.style, PropertyId::MarginTop, base),
@@ -4592,6 +4644,9 @@ namespace weft {
                 return lay_out_ruby(node, e);
             }
             if (node.style.text(PropertyId::Display, "inline") == "inline-table") {
+                if (const auto& fixed = laid_out(node).inline_data().rigid_table) {
+                    return *fixed;
+                }
                 return lay_out_table(node, available, e);
             }
             LayoutOptions options;
@@ -4617,7 +4672,8 @@ namespace weft {
         }
 
         // Places a context's lines at its final width: text lines on their owners, inline box fragments, atomic
-        // inlines (laid out again at that width), and each node's box around its pieces, relative to its parent.
+        // inlines (laid out again if the last measurement was at another width), and each node's box around its
+        // pieces, relative to its parent.
         // origin is the top left of the content box in root's border box.
         void place(const SceneNode& root, const SceneInlineLayout& layout, std::array<float, 2> origin, float available,
                    std::size_t first = 0, std::size_t last = static_cast<std::size_t>(-1)) {
@@ -4665,7 +4721,9 @@ namespace weft {
                         bounds[p.node].add(r);
                         break;
                     case SceneInlinePiece::Kind::Atomic:
-                        lay_out_atomic(*p.node, available);
+                        if (laid_out(*p.node).atomic_width != available) {
+                            lay_out_atomic(*p.node, available);
+                        }
                         bounds[p.node].add(r);
                         break;
                 }
@@ -4800,8 +4858,17 @@ namespace weft {
                     auto* state = &c.own;
                     if (c.handle) {
                         auto& kept = kept_contexts[c.handle.get()];
-                        kept.root = c.handle;
+                        // The allocator can reuse the address before the next sweep.
+                        if (kept.root.expired()) {
+                            kept.root = c.handle;
+                            kept.context = {};
+                        }
                         state = &kept.context;
+                    } else if (c.first == 0 && c.last == static_cast<std::size_t>(-1) &&
+                               (run.top_style || scene_atomic_inline(*c.root))) {
+                        // The root of an atomic or table cell run has no handle. Its full context is still
+                        // the same for every measurement and the final placement within this layout.
+                        state = &laid_out(*c.root).inline_data().context;
                     }
                     if (!state->content) {
                         state->content = std::make_unique<SceneInlineContent>(*text, *c.root, c.first, c.last);
@@ -5158,6 +5225,48 @@ namespace weft {
             return true;
         }
 
+        // A fixed-size flex item can lay out its contents again without touching the row. Its intrinsic
+        // contributions are its stated sizes, the automatic minimum is capped at its basis, and neither
+        // axis can flex or stretch. An ancestor that asks for a baseline can still depend on its contents.
+        // Only changes strictly below the item qualify: a change to the item itself takes a wider part.
+        static bool fixed_flex_item(const std::vector<const SceneNode*>& chain, std::size_t at) {
+            using P = PropertyId;
+            const auto& n = *chain[at];
+            const auto& s = n.style;
+            const auto& parent = chain[at - 1]->style;
+            if (s.text(P::Display) != "flex" || s.text(P::Position) != "relative" ||
+                s.text(P::BoxSizing) != "border-box" || s.text(P::FlexGrow, "0") != "0" ||
+                s.text(P::FlexShrink) != "0" || parent.text(P::Display) != "flex" ||
+                parent.text(P::FlexDirection, "row") != "row") {
+                return false;
+            }
+            const auto exact = [&](PropertyId id, float size) {
+                const auto* value = s.find(id);
+                const auto* d = value ? value->dimension() : nullptr;
+                return d && d->unit == Unit::Px && size > 0 && float(d->value) == size;
+            };
+            if (!exact(P::Width, n.box[2]) || !exact(P::FlexBasis, n.box[2]) || !exact(P::Height, n.box[3]) ||
+                !holds_apart(n, false)) {
+                return false;
+            }
+            for (const auto id : {P::MinWidth, P::MaxWidth, P::MinHeight, P::MaxHeight, P::MarginLeft, P::MarginTop,
+                                  P::MarginRight, P::MarginBottom}) {
+                if (s.contains(id)) {
+                    return false;
+                }
+            }
+            for (std::size_t j = 0; j < at; ++j) {
+                const auto& ancestor = chain[j]->style;
+                const auto display = ancestor.text(P::Display);
+                if ((display != "block" && display != "flex") ||
+                    ancestor.text(P::AlignItems).find("baseline") != std::string_view::npos ||
+                    chain[j + 1]->style.text(P::AlignSelf).find("baseline") != std::string_view::npos) {
+                    return false;
+                }
+            }
+            return true;
+        }
+
         // Whether a subtree holds a fixed box, which a layout of its own cannot place.
         static bool holds_fixed(const SceneNode& n) {
             if (n.style.text(PropertyId::Position, "static") == "fixed" &&
@@ -5169,10 +5278,22 @@ namespace weft {
             });
         }
 
-        // Lays out b, a box laid out apart (apart) in its containing block cb (holds_apart), as a full layout lays
-        // it out: the only child of a box standing for cb, of cb's laid out border box and its edges. b's subtree
-        // takes its output in `laid`.
+        // Recompute the boundary's subtree into `laid`. A fixed flex item already has its outer box.
+        // For an out-of-flow box reproduce its containing block cb with its laid out size and edges.
         void layout_boundary(const SceneNode& cb, const Handle& b) {
+            if (!apart(*b)) {
+                // A fixed_flex_item. Only its contents change. Keep its position, including any shift
+                // from its parent's scroll, as the enclosing row laid it out.
+                auto& out = laid_out(*b);
+                const auto box = out.box;
+                const auto shift = out.shift;
+                LayoutOptions options;
+                options.viewport = std::array{box[2], box[3]};
+                layout_run(*b, options);
+                out.box = box;
+                out.shift = shift;
+                return;
+            }
             SceneNode container;
             container.identity = cb.identity;
             container.tag = cb.tag;
@@ -5217,6 +5338,9 @@ namespace weft {
                 }
                 std::size_t at = chain.size() - 1;
                 for (; at >= 1; --at) {
+                    if (at + 1 < chain.size() && fixed_flex_item(chain, at)) {
+                        break;
+                    }
                     if (apart(*chain[at]) && holds_apart(*chain[at - 1], at == 1) &&
                         (at + 1 < chain.size() || (point.old && apart(*point.old)))) {
                         break;
@@ -5633,7 +5757,7 @@ namespace weft {
         }
         const auto layout_start = clock();
         i.work.build_ms += ms(build_start, layout_start);
-        i.work.geometry_changed = i.work.paint_changed = true;
+        i.work.geometry_changed = i.work.paint_changed = i.work.tree_changed = true;
         i.layout_frame(f.root, w, h, f.elements);
         ++i.work.layout_evaluations;
         if (!i.flights.empty()) {

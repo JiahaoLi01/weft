@@ -182,7 +182,7 @@ namespace {
         d.struct_size = sizeof(d) - 8;
         require(weft_view_load(r.runtime, view, &d) == WEFT_INVALID_ARGUMENT, "a short page descriptor");
         d = page.desc();
-        d.flags = 16;
+        d.flags = 32;
         require(weft_view_load(r.runtime, view, &d) == WEFT_INVALID_ARGUMENT, "unknown page flags");
         d = page.desc();
         d.reserved = 1;
@@ -485,6 +485,55 @@ namespace {
         weft_view_destroy(r.runtime, view);
     }
 
+    void frame_hits() {
+        Runtime r;
+        const auto view = r.view();
+        auto page = inline_page(R"JS(
+            const box = document.getElementById('root').appendChild(document.createElement('div'));
+            box.setAttribute('data-anchor','7');
+            box.appendChild(document.createElement('span'));
+        )JS",
+                                "div{cursor:grab}#root>div{position:absolute;width:40px;height:40px}"
+                                "span{display:block;width:20px;height:20px;cursor:inherit}");
+        weft_view_frame* frame{};
+        weft_hit h{};
+        h.struct_size = sizeof(h);
+        require(load(r, view, page) == WEFT_OK && weft_view_acquire_frame(r.runtime, view, &frame) == WEFT_OK &&
+                    weft_view_frame_hit_test(frame, 0, 0, &h) == WEFT_UNAVAILABLE,
+                "frame hit maps are opt-in");
+        weft_view_frame_release(frame);
+        page.flags = WEFT_PAGE_FRAME_HIT_TEST;
+        const weft_anchor anchor{7, 100, 100, 1, 0, 0, 0};
+        require(weft_view_write_anchors(r.runtime, view, &anchor, 1) == WEFT_OK && load(r, view, page) == WEFT_OK &&
+                    weft_view_acquire_frame(r.runtime, view, &frame) == WEFT_OK,
+                "a frame with hits");
+        require(weft_view_frame_hit_test(frame, 90, 90, &h) == WEFT_OK && h.element &&
+                    std::string(h.cursor) == "grab" && weft_view_frame_hit_test(frame, 0, 0, &h) == WEFT_OK &&
+                    !h.element && std::string(h.cursor) == "auto",
+                "a descendant inherits its cursor and the root passes through");
+        h.struct_size = 0;
+        require(weft_view_frame_hit_test(frame, 90, 90, &h) == WEFT_INVALID_ARGUMENT, "short frame hit");
+        h.struct_size = sizeof(h);
+        require(weft_view_frame_hit_test(nullptr, 0, 0, &h) == WEFT_INVALID_ARGUMENT &&
+                    weft_view_frame_hit_test(frame, std::numeric_limits<float>::infinity(), 0, &h) ==
+                        WEFT_INVALID_ARGUMENT,
+                "invalid frame hit");
+        weft_view_frame* next{};
+        require(weft_view_write_anchors(r.runtime, view, nullptr, 0) == WEFT_OK &&
+                    weft_view_advance(r.runtime, view, 1) == WEFT_OK &&
+                    weft_view_acquire_frame(r.runtime, view, &next) == WEFT_OK &&
+                    weft_view_frame_hit_test(next, 90, 90, &h) == WEFT_OK && !h.element,
+                "a changed anchor table republishes hits even for an unchanged scene");
+        weft_view_frame_release(next);
+        require(weft_view_destroy(r.runtime, view) == WEFT_OK, "close before cross-thread query");
+        bool ok{};
+        std::thread([&] {
+            ok = weft_view_frame_hit_test(frame, 90, 90, &h) == WEFT_OK && h.element && std::string(h.cursor) == "grab";
+            weft_view_frame_release(frame);
+        }).join();
+        require(ok, "the immutable hit map outlives the View on another thread");
+    }
+
     void threads_and_stale_handles() {
         Runtime r;
         auto view = r.view();
@@ -571,10 +620,17 @@ namespace {
                         case 1:
                             result = weft_view_write_anchors(r.runtime, v, &anchor, 1);
                             break;
-                        case 2:
+                        case 2: {
                             result = weft_view_acquire_frame(r.runtime, v, &f);
+                            weft_hit snapshot{};
+                            snapshot.struct_size = sizeof(snapshot);
+                            if (result == WEFT_OK && (weft_view_frame_hit_test(f, 5, 5, &snapshot) != WEFT_OK ||
+                                                      !snapshot.element || std::strcmp(snapshot.cursor, "grab") != 0)) {
+                                bad = true;
+                            }
                             weft_view_frame_release(f);
                             break;
+                        }
                         default:
                             result = weft_view_set_model(r.runtime, v, "m", 1, WEFT_VALUE_JSON, "{\"a\":1}", 7);
                             break;
@@ -587,9 +643,12 @@ namespace {
                 }
             });
         }
+        auto active = inline_page("document.getElementById('root').appendChild(document.createElement('div'))",
+                                  "#root>div{width:40px;height:40px;cursor:grab}");
+        active.flags = WEFT_PAGE_FRAME_HIT_TEST;
         for (int i = 0; i < 40; ++i) {
             const auto v = current.load();
-            require(load(r, v, inline_page("1")) == WEFT_OK, "a page while others call");
+            require(load(r, v, active) == WEFT_OK, "a page while others call");
             require(weft_view_destroy(r.runtime, v) == WEFT_OK, "destroy while others call");
             current = r.view();
         }
@@ -1395,6 +1454,7 @@ int main() {
         pages_and_bridge();
         anchors_and_hits();
         threads_and_stale_handles();
+        frame_hits();
         errors_and_faults();
         stylesheets();
         safe_area();

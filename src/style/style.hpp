@@ -52,14 +52,49 @@ namespace weft {
     // The custom properties an element's children inherit, as the cascade resolved them (opaque).
     struct StyleEnvironment;
 
+    // The serialized values are immutable. Usually a whole branch inherits one table, also shared by the cascade
+    // memo and the scene's expanded styles. nullopt is guaranteed-invalid. An empty string is a valid empty value.
+    class CustomProperties {
+    public:
+        using Map = std::map<std::string, std::optional<std::string>>;
+
+        CustomProperties() = default;
+
+        explicit CustomProperties(std::shared_ptr<const Map> values) : values_(std::move(values)) {
+        }
+
+        const Map& values() const {
+            static const Map empty;
+            return values_ ? *values_ : empty;
+        }
+
+        const auto& at(const std::string& key) const {
+            return values().at(key);
+        }
+
+        auto begin() const {
+            return values().begin();
+        }
+
+        auto end() const {
+            return values().end();
+        }
+
+        friend bool operator==(const CustomProperties& a, const CustomProperties& b) {
+            return a.values_ == b.values_ || a.values() == b.values();
+        }
+
+    private:
+        std::shared_ptr<const Map> values_;
+    };
+
     struct ComputedStyle {
         NodeIdentity identity;
         std::string local_name;
         // Sparse values: absent properties use the formatting profile's defaults.
         // Explicit CSS-wide keywords and invalid computed declarations are resolved.
         StyleValues values;
-        // nullopt is guaranteed-invalid; an empty string is a valid empty value.
-        NothrowMoveMap<std::map<std::string, std::optional<std::string>>> custom_properties;
+        CustomProperties custom_properties;
         std::vector<std::string> invalid_at_computed_value;
         std::vector<ComputedStyle> children;           // Element children, DOM order.
         std::vector<std::string> specified_properties; // Cascade provenance for animated inheritance.

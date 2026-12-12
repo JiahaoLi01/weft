@@ -13,7 +13,6 @@ namespace weft {
         constexpr double pi = std::numbers::pi;
 
         using scene_values::fail;
-        using scene_values::get;
         using scene_values::len;
     } // namespace
 
@@ -85,7 +84,12 @@ namespace weft {
     }
 
     std::array<float, 2> scene_transform_origin(const SceneStyle& style, float w, float h) {
-        const auto v = get(style, PropertyId::TransformOrigin, "50% 50%");
+        const auto origin = style.text(PropertyId::TransformOrigin, "50% 50%");
+        if (origin == "50% 50%") {
+            // Same arithmetic as len for percentages, including rounding for fractional box sizes.
+            return {50.f * w / constants::percent_scale, 50.f * h / constants::percent_scale};
+        }
+        const std::string v(origin);
         auto a = css::split(v, ' ', {.quotes = false}).parts;
         // A third value is the depth: none but zero for a plane.
         if (a.size() == 3) {
@@ -138,7 +142,11 @@ namespace weft {
 
     ScenePlane scene_plane(const SceneNode& n) {
         const auto o = scene_transform_origin(n.style, n.box[2], n.box[3]);
-        const auto operations = parse_scene_transform(n.style.text(PropertyId::Transform, "none")).value();
+        const auto transform = n.style.text(PropertyId::Transform, "none");
+        if (transform == "none") {
+            return ScenePlane::translation(o[0] + n.box[0], o[1] + n.box[1]) * ScenePlane::translation(-o[0], -o[1]);
+        }
+        const auto operations = parse_scene_transform(transform).value();
         ScenePlane local;
         if (const auto p = scene_perspective(operations)) {
             local.m = {std::cos(p->radians), 0, 0, 0, 1, 0, std::sin(p->radians) / p->distance, 0, 1};

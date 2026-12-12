@@ -11,6 +11,7 @@
 #include "test_constants/scene.hpp"
 #include <algorithm>
 #include <iostream>
+#include <memory>
 #include <string>
 #include <vector>
 #include <thread>
@@ -384,6 +385,63 @@ namespace {
         require(center[0] != center[1] && center[1] == star.identity, "fill rule changed no hit");
     }
 
+    // An unchanged branch moves between inherited clips and gets different offsets in the next map.
+    // Keep the previous map alive during construction, as a published View frame does.
+    void hit_span_differential() {
+        auto& text = weft::testing::thread_scene_text();
+        weft::SceneGeometry kept{text};
+        const auto box = [](std::uint32_t slot, float x, float w) {
+            weft::SceneNode n;
+            n.identity = {slot, 1, 1};
+            n.tag = "div";
+            n.space = weft::constants::xhtml_namespace_uri;
+            n.box = {x, 0, w, 50};
+            return n;
+        };
+        auto branch = box(3, 4, 128);
+        for (std::uint32_t i = 0; i < 5; ++i) {
+            auto inner = box(4 + i, 24.f * float(i), 17);
+            inner.style[weft::PropertyId::Overflow] = "hidden";
+            inner.children.push_back(box(9 + i, 5, 21));
+            branch.children.push_back(std::move(inner));
+        }
+        const auto stable = std::make_shared<const weft::SceneNode>(std::move(branch));
+        std::shared_ptr<const weft::SceneGeometry::HitMap> previous;
+        for (int step = 0; step < 12; ++step) {
+            weft::SceneFrame frame;
+            frame.root = box(1, 0, 160);
+            if (step % 2) {
+                auto prefix = box(20, 0, 16);
+                prefix.style[weft::PropertyId::Overflow] = "hidden";
+                prefix.children.push_back(box(21, 1, 22));
+                frame.root.children.push_back(std::move(prefix));
+            }
+            auto parent = box(2, step / 4 == 1 ? 12.f : 0.f, 56);
+            if (step % 2) {
+                parent.style[weft::PropertyId::Overflow] = "hidden";
+            }
+            parent.children.push_back(stable);
+            if (step == 10) {
+                // A second occurrence in the map being built is not a source to copy from.
+                parent.children.push_back(stable);
+            }
+            frame.root.children.push_back(std::move(parent));
+            const std::array<float, 4> viewport{0, 0, step == 6 ? 45.f : 160.f, 50};
+            const auto holders = stable.use_count();
+            const auto actual = kept.viewport_hit_map(frame, nullptr, viewport);
+            require(stable.use_count() == holders, "cached hit areas held scene nodes");
+            weft::SceneGeometry fresh{text};
+            require(same_hits(*actual, fresh.hit_map(frame), viewport[2], viewport[3]),
+                    "hit map reused wrong clips, transform or viewport at step " + std::to_string(step));
+            const std::weak_ptr<const weft::SceneGeometry::HitMap> old = previous;
+            previous = actual;
+            require(old.expired(), "hit maps accumulated their predecessors");
+            if (step == 8) {
+                previous.reset();
+            }
+        }
+    }
+
     // A long-lived SceneGeometry's hit map of a View's rect (within), which leaves out the subtrees that take hits only
     // past it and keeps their reaches while they are shared, hits as a fresh one's of the whole frame at every point
     // of the rect: a long page scrolled by a transform, with clipping boxes overflowed by their children, children past
@@ -486,6 +544,7 @@ namespace {
         };
         int smaller = 0;
         int anchored_hits = 0;
+        std::shared_ptr<const weft::SceneGeometry::HitMap> published;
         constexpr int steps = 120;
         for (int step = 0; step < steps; ++step) {
             switch (next() % 6) {
@@ -519,6 +578,9 @@ namespace {
             const auto first = frame.root.children.handle(0);
             const auto holders = first.use_count();
             const auto bounded = kept.hit_map(frame, &table, &within);
+            published = kept.viewport_hit_map(frame, &table, within);
+            require(same_hits(*published, bounded, width, height),
+                    "reused and rebuilt viewport hit maps disagree at step " + std::to_string(step));
             require(first.use_count() == holders, "a hit map held a subtree" + std::to_string(step));
             const auto whole = fresh.hit_map(frame, &table);
             for (float y = 0; y <= height; y += 3) {
@@ -1136,6 +1198,7 @@ int main() {
         fixed.unmount();
         retained_frames_differential(raster);
         geometry_cache_differential();
+        hit_span_differential();
         hit_within_differential();
         std::cout
             << "PASS scene contracts: timer lifecycle, selector diagnostics, cascade inheritance, timeline, transform hit/pixels, detach/reinsert, owner isolation, implicit endpoints, 120 mutation raster/layout differentials\n";
