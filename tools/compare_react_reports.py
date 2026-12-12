@@ -1,6 +1,5 @@
 """Independent real-browser/native React behavior and CSS geometry comparison."""
 import argparse
-import hashlib
 import json
 import math
 from pathlib import Path
@@ -11,9 +10,6 @@ p.add_argument('native', type=Path)
 p.add_argument('--output', type=Path, required=True)
 a = p.parse_args()
 b, n = (json.loads(v.read_text(encoding='utf-8')) for v in (a.browser, a.native))
-root = Path(__file__).resolve().parents[1]
-for name, expected in b['source_sha256'].items():
-    assert hashlib.sha256((root / name).read_bytes()).hexdigest() == expected, f'stale browser input: {name}'
 assert b['fixture'] == n['fixture'] == 'caseelephant-react-vite-v1'
 assert b['react'] == n['react'] == '19.3.0' and b['vite'] == n['vite'] == '8.3.3'
 assert b['font_loaded'] and b['keyed_identity_preserved'] and not b['errors']

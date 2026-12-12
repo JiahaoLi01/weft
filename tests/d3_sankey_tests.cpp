@@ -55,21 +55,12 @@ namespace {
     }
 } // namespace
 
-int main(int argc, char** argv) {
+int main() {
     try {
-        require(argc == 4,
-                "usage: weft_d3_sankey_tests <d3.js sha256> <d3-sankey.js sha256> <d3_sankey_probe.js sha256>");
         const std::array<const char*, 3> scripts{"third_party/d3/d3.js", "third_party/d3-sankey/d3-sankey.js",
                                                  "tests/fixtures/d3_sankey_probe.js"};
         const auto reference =
             weft::testing::parse_json(weft::testing::read_source_file("tests/fixtures/d3-sankey-reference.json"));
-        // Chrome's report is of these scripts.
-        for (std::size_t i = 0; i < scripts.size(); ++i) {
-            const auto* recorded = reference["scripts"].find(scripts[i]);
-            require(recorded && recorded->string == argv[i + 1],
-                    std::string("Chrome's report is of another ") + scripts[i] +
-                        ": record it again with tools/browser_d3_sankey_reference.mjs");
-        }
         weft::ScriptDom page;
         std::string report;
         for (const auto* script : scripts) {

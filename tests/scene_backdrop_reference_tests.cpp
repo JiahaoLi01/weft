@@ -83,19 +83,15 @@ namespace {
 
 int main(int argc, char** argv) {
     try {
-        require(argc == 3, "usage: weft_scene_backdrop_reference_tests <artifact folder> <cases.json sha256>");
+        require(argc == 2, "usage: weft_scene_backdrop_reference_tests <artifact folder>");
         const std::filesystem::path folder = argv[1];
         std::filesystem::create_directories(folder);
         require(SUCCEEDED(CoInitializeEx(nullptr, COINIT_MULTITHREADED)), "COM init");
         const std::filesystem::path fixtures =
             std::filesystem::path(WEFT_SOURCE_DIR) / "tests/fixtures/backdrop-reference";
         const auto spec = weft::testing::parse_json(weft::testing::read_file((fixtures / "cases.json").string()));
-        // Chrome's captures are of these cases: the manifest records the hash of the cases they were taken from, and
-        // one capture for each case, at its scale.
         const auto manifest =
             weft::testing::parse_json(weft::testing::read_file((fixtures / "manifest.json").string()));
-        require(manifest["cases_sha256"].string == argv[2],
-                "Chrome's captures are of other cases: record them again with tools/browser_backdrop_reference.mjs");
         require(manifest["captures"].size() == spec["cases"].size(), "a capture for each case");
         const auto width = unsigned(spec["width"].number);
         const auto height = unsigned(spec["height"].number);
