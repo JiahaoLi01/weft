@@ -49,13 +49,28 @@ namespace weft::render::vulkan {
 
     weft_render_external_backend ViewBackend::external() {
         // Every device samples and filters 8-bit RGBA and BGRA, linear or sRGB, and RGBA16F (Vulkan's required
-        // formats); RGBA32F where it says so.
+        // formats); RGBA32F and BC/ASTC block-compressed formats where the device supports and filters them linearly.
         std::uint32_t formats = (1u << WEFT_RENDER_TARGET_LINEAR_RGBA8) | (1u << WEFT_RENDER_TARGET_SRGB_RGBA8) |
                                 (1u << WEFT_RENDER_TARGET_LINEAR_BGRA8) | (1u << WEFT_RENDER_TARGET_SRGB_BGRA8) |
                                 (1u << WEFT_RENDER_TARGET_LINEAR_RGBA16F);
-        if (device_->filters(VK_FORMAT_R32G32B32A32_SFLOAT)) {
-            formats |= 1u << WEFT_RENDER_TARGET_LINEAR_RGBA32F;
-        }
+        const auto check_add = [&](VkFormat vk, std::uint32_t weft_fmt) {
+            if (device_->filters(vk)) {
+                formats |= 1u << weft_fmt;
+            }
+        };
+        check_add(VK_FORMAT_R32G32B32A32_SFLOAT, WEFT_RENDER_TARGET_LINEAR_RGBA32F);
+        check_add(VK_FORMAT_BC1_RGBA_UNORM_BLOCK, WEFT_RENDER_TARGET_LINEAR_BC1);
+        check_add(VK_FORMAT_BC1_RGBA_SRGB_BLOCK, WEFT_RENDER_TARGET_SRGB_BC1);
+        check_add(VK_FORMAT_BC3_UNORM_BLOCK, WEFT_RENDER_TARGET_LINEAR_BC3);
+        check_add(VK_FORMAT_BC3_SRGB_BLOCK, WEFT_RENDER_TARGET_SRGB_BC3);
+        check_add(VK_FORMAT_BC7_UNORM_BLOCK, WEFT_RENDER_TARGET_LINEAR_BC7);
+        check_add(VK_FORMAT_BC7_SRGB_BLOCK, WEFT_RENDER_TARGET_SRGB_BC7);
+        check_add(VK_FORMAT_ASTC_4x4_UNORM_BLOCK, WEFT_RENDER_TARGET_LINEAR_ASTC_4X4);
+        check_add(VK_FORMAT_ASTC_4x4_SRGB_BLOCK, WEFT_RENDER_TARGET_SRGB_ASTC_4X4);
+        check_add(VK_FORMAT_ASTC_6x6_UNORM_BLOCK, WEFT_RENDER_TARGET_LINEAR_ASTC_6X6);
+        check_add(VK_FORMAT_ASTC_6x6_SRGB_BLOCK, WEFT_RENDER_TARGET_SRGB_ASTC_6X6);
+        check_add(VK_FORMAT_ASTC_8x8_UNORM_BLOCK, WEFT_RENDER_TARGET_LINEAR_ASTC_8X8);
+        check_add(VK_FORMAT_ASTC_8x8_SRGB_BLOCK, WEFT_RENDER_TARGET_SRGB_ASTC_8X8);
         return make_c_external_backend(
             *this, {formats, std::uint32_t(imports_.size()), constants::render::view_external_texture_bytes});
     }

@@ -47,8 +47,101 @@ namespace weft::render::vulkan {
 
         // Encoded premultiplied BGRA, as the D3D11 scene targets.
         constexpr VkFormat target_format = VK_FORMAT_B8G8R8A8_UNORM;
-        // Staging offsets keep every texel aligned for vkCmdCopyBufferToImage.
+        // Staging offsets keep every texel and compressed block aligned for vkCmdCopyBufferToImage.
         constexpr VkDeviceSize staging_alignment = 16;
+
+        VkFormat vk_image_format(SceneImage::Format format) {
+            switch (format) {
+                case SceneImage::Format::Bgra:
+                    return target_format;
+                case SceneImage::Format::Data:
+                    return VK_FORMAT_R8_UNORM;
+                case SceneImage::Format::Srgb:
+                    return VK_FORMAT_R8G8B8A8_SRGB;
+                case SceneImage::Format::Linear:
+                    return VK_FORMAT_R32G32B32A32_SFLOAT;
+                case SceneImage::Format::Bc1:
+                    return VK_FORMAT_BC1_RGBA_UNORM_BLOCK;
+                case SceneImage::Format::Bc3:
+                    return VK_FORMAT_BC3_UNORM_BLOCK;
+                case SceneImage::Format::Bc7:
+                    return VK_FORMAT_BC7_UNORM_BLOCK;
+                case SceneImage::Format::Astc4x4:
+                    return VK_FORMAT_ASTC_4x4_UNORM_BLOCK;
+                case SceneImage::Format::Astc6x6:
+                    return VK_FORMAT_ASTC_6x6_UNORM_BLOCK;
+                case SceneImage::Format::Astc8x8:
+                    return VK_FORMAT_ASTC_8x8_UNORM_BLOCK;
+                default:
+                    return VK_FORMAT_UNDEFINED;
+            }
+        }
+
+        std::string unsupported_image_reason(const Device& d, const ScenePrepared& prepared) {
+            const auto check_image = [&](const SceneImage& img) -> std::string {
+                const auto fmt = vk_image_format(img.format);
+                if (fmt == VK_FORMAT_UNDEFINED) {
+                    return "unsupported GPU texture format";
+                }
+                if ((img.format == SceneImage::Format::Linear || scene_image_is_compressed(img.format)) &&
+                    !d.filters(fmt)) {
+                    if (img.format == SceneImage::Format::Linear) {
+                        return "effect float texture filtering";
+                    }
+                    const auto info = paint::gpu_format_info(scene_image_gpu_format(img.format));
+                    return std::string("unsupported GPU texture format (") + (info.name ? info.name : "unknown") + ")";
+                }
+                return {};
+            };
+            for (const auto& img : prepared.images) {
+                if (img) {
+                    if (auto why = check_image(*img); !why.empty()) {
+                        return why;
+                    }
+                }
+            }
+            for (const auto& img : prepared.mask_images) {
+                if (img) {
+                    if (auto why = check_image(*img); !why.empty()) {
+                        return why;
+                    }
+                }
+            }
+            for (const auto& sprite : prepared.sprites) {
+                if (sprite) {
+                    if (auto why = check_image(*sprite); !why.empty()) {
+                        return why;
+                    }
+                }
+            }
+            for (const auto& effect : prepared.effects) {
+                for (const auto& tex : effect.textures) {
+                    if (tex) {
+                        if (auto why = check_image(*tex); !why.empty()) {
+                            return why;
+                        }
+                    }
+                }
+            }
+            for (std::size_t i = 0; i < prepared.planes.size(); ++i) {
+                if (prepared.planes[i]) {
+                    if (auto why = unsupported_image_reason(d, *prepared.planes[i]); !why.empty()) {
+                        return why;
+                    }
+                }
+                if (prepared.layers[i]) {
+                    if (auto why = unsupported_image_reason(d, *prepared.layers[i]->content); !why.empty()) {
+                        return why;
+                    }
+                }
+                if (prepared.filters[i]) {
+                    if (auto why = unsupported_image_reason(d, *prepared.filters[i]->content); !why.empty()) {
+                        return why;
+                    }
+                }
+            }
+            return {};
+        }
         // A slot's buffers serve any of a pass's uses.
         constexpr VkBufferUsageFlags slot_buffer_usage =
             VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_SRC_BIT;
@@ -475,29 +568,50 @@ namespace weft::render::vulkan {
         if (pending.empty()) {
             return;
         }
-        // An image on an atlas page goes into its region, inside its border; others into images of their own.
+        // An image on an atlas page goes into its region, inside its border; others into images of their own (with
+        // every mip level).
         constexpr auto border = std::uint32_t(weft::constants::render::scene::atlas_border);
+        const VkDeviceSize copy_align = std::max<VkDeviceSize>(staging_alignment, d.optimal_copy_offset_alignment);
+        const auto align_offset = [copy_align](VkDeviceSize v) {
+            return (v + copy_align - 1) / copy_align * copy_align;
+        };
         VkDeviceSize staged{};
-        std::vector<VkBufferImageCopy> copies;
+        std::vector<std::vector<VkBufferImageCopy>> copies(pending.size());
         std::vector<std::vector<std::uint8_t>> bordered(pending.size());
         for (std::size_t i = 0; i < pending.size(); ++i) {
             const auto& image = *pending[i];
-            ensure(image.width && image.height &&
-                       image.pixels.size() ==
-                           std::size_t(image.width) * image.height * scene_image_texel_bytes(image.format),
+            const auto level0_bytes = scene_image_level_bytes(image.format, image.width, image.height);
+            ensure(image.width && image.height && level0_bytes && image.pixels.size() == level0_bytes,
                    "scene image size");
             VkBufferImageCopy copy{};
             copy.bufferOffset = staged;
             copy.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
             copy.imageExtent = {image.width, image.height, 1};
             if (image.atlas) {
+                ensure(!scene_image_is_compressed(image.format) && image.mips.empty(), "compressed or mipped atlas");
                 bordered[i] = scene_atlas_pixels(image);
                 copy.imageOffset = {std::int32_t(image.atlas->x - border), std::int32_t(image.atlas->y - border), 0};
                 copy.imageExtent = {image.width + 2 * border, image.height + 2 * border, 1};
             }
-            copies.push_back(copy);
+            copies[i].push_back(copy);
             const auto bytes = image.atlas ? bordered[i].size() : image.pixels.size();
-            staged += (bytes + staging_alignment - 1) / staging_alignment * staging_alignment;
+            staged = align_offset(staged + bytes);
+            if (!image.atlas) {
+                auto lw = image.width;
+                auto lh = image.height;
+                for (std::size_t m = 0; m < image.mips.size(); ++m) {
+                    lw = std::max<std::uint32_t>(1, lw / 2);
+                    lh = std::max<std::uint32_t>(1, lh / 2);
+                    const auto& mip = image.mips[m];
+                    ensure(mip.size() == scene_image_level_bytes(image.format, lw, lh), "scene image level size");
+                    VkBufferImageCopy mip_copy{};
+                    mip_copy.bufferOffset = staged;
+                    mip_copy.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, std::uint32_t(m + 1), 0, 1};
+                    mip_copy.imageExtent = {lw, lh, 1};
+                    copies[i].push_back(mip_copy);
+                    staged = align_offset(staged + mip.size());
+                }
+            }
         }
         const auto& staging = buffer(staged);
         std::vector<VkImageMemoryBarrier> to_transfer;
@@ -507,8 +621,15 @@ namespace weft::render::vulkan {
         for (std::size_t i = 0; i < pending.size(); ++i) {
             const auto& image = *pending[i];
             const auto& pixels = image.atlas ? bordered[i] : image.pixels;
-            std::memcpy(static_cast<std::uint8_t*>(staging.mapped) + copies[i].bufferOffset, pixels.data(),
+            std::memcpy(static_cast<std::uint8_t*>(staging.mapped) + copies[i][0].bufferOffset, pixels.data(),
                         pixels.size());
+            if (!image.atlas) {
+                for (std::size_t m = 0; m < image.mips.size(); ++m) {
+                    const auto& mip = image.mips[m];
+                    std::memcpy(static_cast<std::uint8_t*>(staging.mapped) + copies[i][m + 1].bufferOffset, mip.data(),
+                                mip.size());
+                }
+            }
             if (image.atlas) {
                 // A page keeps what earlier recordings put on it: it leaves the shader-readable layout once these
                 // copies follow the reads of earlier submitted recordings, and returns to it.
@@ -530,14 +651,13 @@ namespace weft::render::vulkan {
                 continue;
             }
             // Each format as the shader samples it: encoded premultiplied bytes as they are, data in r, sRGB decoded
-            // to linear light before filtering, linear floats.
-            const auto format = image.format == SceneImage::Format::Bgra   ? target_format
-                                : image.format == SceneImage::Format::Data ? VK_FORMAT_R8_UNORM
-                                : image.format == SceneImage::Format::Srgb ? VK_FORMAT_R8G8B8A8_SRGB
-                                                                           : VK_FORMAT_R32G32B32A32_SFLOAT;
+            // to linear light before filtering, linear floats, or GPU block-compressed premultiplied encoded UNORM.
+            const auto format = vk_image_format(image.format);
+            ensure(format != VK_FORMAT_UNDEFINED, "supported Vulkan scene image format");
             Texture texture{pending[i],
                             d.image(format, image.width, image.height,
-                                    VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT),
+                                    VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT,
+                                    std::uint32_t(1 + image.mips.size())),
                             slot_->recording};
             const auto handle = texture.image.image;
             destinations.push_back(handle);
@@ -555,7 +675,8 @@ namespace weft::render::vulkan {
                                    std::uint32_t(to_transfer.size()), to_transfer.data());
         for (std::size_t i = 0; i < pending.size(); ++i) {
             d.vkd.vkCmdCopyBufferToImage(command_buffer_, staging.buffer, destinations[i],
-                                         VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &copies[i]);
+                                         VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, std::uint32_t(copies[i].size()),
+                                         copies[i].data());
         }
         d.vkd.vkCmdPipelineBarrier(command_buffer_, VK_PIPELINE_STAGE_TRANSFER_BIT,
                                    VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, 0, 0, nullptr, 0, nullptr,
@@ -1286,32 +1407,11 @@ namespace weft::render::vulkan {
         }
         const auto* placed = kept.prepared == prepared ? &kept.frame : nullptr;
         const auto serial = kept.prepared == prepared ? kept.serial : 0;
-        // An effect's or a url() image's translucent color texture is linear floats, which not every device filters.
-        const auto linear = [](auto&& self, const ScenePrepared& p) -> bool {
-            for (const auto& effect : p.effects) {
-                for (const auto& texture : effect.textures) {
-                    if (texture->format == SceneImage::Format::Linear) {
-                        return true;
-                    }
-                }
-            }
-            for (const auto& image : p.images) {
-                if (image && image->format == SceneImage::Format::Linear) {
-                    return true;
-                }
-            }
-            for (std::size_t i = 0; i < p.planes.size(); ++i) {
-                if ((p.planes[i] && self(self, *p.planes[i])) || (p.layers[i] && self(self, *p.layers[i]->content)) ||
-                    (p.filters[i] && self(self, *p.filters[i]->content))) {
-                    return true;
-                }
-            }
-            return false;
-        };
-        if (!d.filters(VK_FORMAT_R32G32B32A32_SFLOAT) && linear(linear, *prepared)) {
+        // Check device support for all sampled textures (float filtering, BC and ASTC compression).
+        if (auto why = unsupported_image_reason(d, *prepared); !why.empty()) {
             ++fallbacks;
-            ++reasons["effect float texture filtering"];
-            last_failure_ = "effect float texture filtering";
+            ++reasons[why];
+            last_failure_ = std::move(why);
             return false;
         }
         slot_ = &slot;

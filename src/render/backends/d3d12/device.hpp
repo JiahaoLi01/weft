@@ -27,14 +27,15 @@ namespace weft::render::d3d12 {
     void check(HRESULT result, std::string_view what);
     void ensure(bool condition, std::string_view message);
 
-    // A 2D texture of one mip level and array slice in the default heap, the state its commands leave it in as the
-    // recordings that use it are recorded, and a render target view when it is a target of the backend's (rtv_index
+    // A 2D texture of levels mip levels and one array slice in the default heap, the state its commands leave it in as
+    // the recordings that use it are recorded, and a render target view when it is a target of the backend's (rtv_index
     // into the device's render target views).
     struct Image {
         ComPtr<ID3D12Resource> resource;
         DXGI_FORMAT format{};
         std::uint32_t width{};
         std::uint32_t height{};
+        std::uint32_t levels = 1;
         D3D12_RESOURCE_STATES state{};
         D3D12_CPU_DESCRIPTOR_HANDLE rtv{};
         std::uint32_t rtv_index = UINT32_MAX;
@@ -66,10 +67,10 @@ namespace weft::render::d3d12 {
         std::uint32_t srv_increment{};
         std::uint32_t rtv_increment{};
 
-        // A texture of format, created in state; with target, one the backend renders into, with a render target
-        // view.
+        // A texture of format and levels mip levels, created in state; with target, one the backend renders into, with
+        // a render target view.
         Image image(DXGI_FORMAT format, std::uint32_t width, std::uint32_t height, bool target,
-                    D3D12_RESOURCE_STATES state);
+                    D3D12_RESOURCE_STATES state, std::uint32_t levels = 1);
         // An upload buffer of at least size bytes.
         Buffer buffer(std::uint64_t size);
         // A shader-visible heap of capacity shader resource views.

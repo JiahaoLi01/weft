@@ -1620,31 +1620,40 @@ namespace weft {
             return *cached;
         }
         const auto& a = *asset;
-        const auto pixels = std::size_t(a.width) * a.height;
-        if (!a.width || !a.height || a.encoding != paint::Encoding::SrgbStraight ||
-            a.bytes.size() != pixels * constants::rgba8_bytes_per_pixel) {
-            throw std::invalid_argument("page image");
-        }
         auto result = std::make_shared<SceneImage>();
         result->id = ++next_id_;
         result->width = a.width;
         result->height = a.height;
-        result->format = SceneImage::Format::Bgra;
-        // Premultiplied as Skia premultiplies a decoded image: each channel times alpha over 255, rounded.
-        result->pixels.resize(a.bytes.size());
-        for (std::size_t i = 0; i < pixels; ++i) {
-            const auto* p = a.bytes.data() + i * constants::rgba8_bytes_per_pixel;
-            auto* q = result->pixels.data() + i * constants::rgba8_bytes_per_pixel;
-            const unsigned alpha = p[3];
-            const auto premultiply = [&](unsigned c) {
-                return std::uint8_t((c * alpha + constants::color_channel_max / 2) / constants::color_channel_max);
-            };
-            q[0] = premultiply(p[2]);
-            q[1] = premultiply(p[1]);
-            q[2] = premultiply(p[0]);
-            q[3] = std::uint8_t(alpha);
+        if (a.encoding == paint::Encoding::GpuCompressed) {
+            if (!paint::gpu_format_valid_levels(a.gpu_format, a.width, a.height, a.bytes, a.mips)) {
+                throw std::invalid_argument("compressed page image");
+            }
+            result->format = scene_image_format_from_gpu(a.gpu_format);
+            result->pixels = a.bytes;
+            result->mips = a.mips;
+        } else {
+            const auto pixels = std::size_t(a.width) * a.height;
+            if (!a.width || !a.height || a.encoding != paint::Encoding::SrgbStraight ||
+                a.bytes.size() != pixels * constants::rgba8_bytes_per_pixel) {
+                throw std::invalid_argument("page image");
+            }
+            result->format = SceneImage::Format::Bgra;
+            // Premultiplied as Skia premultiplies a decoded image: each channel times alpha over 255, rounded.
+            result->pixels.resize(a.bytes.size());
+            for (std::size_t i = 0; i < pixels; ++i) {
+                const auto* p = a.bytes.data() + i * constants::rgba8_bytes_per_pixel;
+                auto* q = result->pixels.data() + i * constants::rgba8_bytes_per_pixel;
+                const unsigned alpha = p[3];
+                const auto premultiply = [&](unsigned c) {
+                    return std::uint8_t((c * alpha + constants::color_channel_max / 2) / constants::color_channel_max);
+                };
+                q[0] = premultiply(p[2]);
+                q[1] = premultiply(p[1]);
+                q[2] = premultiply(p[0]);
+                q[3] = std::uint8_t(alpha);
+            }
+            result->mips = scene_image_mips(result->pixels, a.width, a.height);
         }
-        result->mips = scene_image_mips(result->pixels, a.width, a.height);
         auto bytes = result->pixels.size();
         for (const auto& level : result->mips) {
             bytes += level.size();

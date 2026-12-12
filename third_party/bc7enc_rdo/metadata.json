@@ -1,0 +1,17 @@
+{
+  "name": "bc7enc_rdo",
+  "version": "b9438627",
+  "commit": "b9438627eef73a1157e84201b6fa6eb2ffd6d9f0",
+  "upstream": "https://github.com/richgel999/bc7enc_rdo",
+  "archive_url": "https://codeload.github.com/richgel999/bc7enc_rdo/tar.gz/b9438627eef73a1157e84201b6fa6eb2ffd6d9f0",
+  "archive_sha256": "bbb33d1dbb6178a3a2c044956c3cc0b8ea9fc2f2903824379dd86f87d53b64c6",
+  "license_file": "source/LICENSE",
+  "license": "MIT OR Unlicense",
+  "modified_files": [],
+  "subset": "Core C++ BC1/BC3/BC7/RDO encoder and BC7 decoder sources (17 files) with LICENSE and README.md; prebuilt ispc.exe, bc7e.ispc, test.cpp, utils.cpp, lodepng.* and miniz.h are excluded",
+  "retrieved_date": "2026-12-11",
+  "build_options": {
+    "target": "weft_bc7enc (STATIC, EXCLUDE_FROM_ALL, offline weft-cook and tests only)",
+    "SUPPORT_BC7E": 0
+  }
+}

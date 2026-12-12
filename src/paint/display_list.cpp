@@ -113,7 +113,8 @@ namespace weft::paint {
             if (m.sprite) {
                 const auto frames = std::uint64_t(m.frames[0]) * m.frames[1];
                 if (*m.sprite >= list.assets.size() || !list.assets[*m.sprite] ||
-                    list.assets[*m.sprite]->encoding == Encoding::SignedDistance || frames == 0 ||
+                    list.assets[*m.sprite]->encoding == Encoding::SignedDistance ||
+                    list.assets[*m.sprite]->encoding == Encoding::GpuCompressed || frames == 0 ||
                     frames > constants::max_particle_sprite_frames) {
                     return make_diagnostic(Diag::PaintList, "particle sprite");
                 }
@@ -166,8 +167,8 @@ namespace weft::paint {
                     if (const auto asset = list.clips[c].asset;
                         list.clips[c].kind == RoundedClip::Kind::Mask && asset &&
                         (asset > list.assets.size() || !list.assets[asset - 1] ||
-                         list.assets[asset - 1]->encoding != Encoding::SrgbStraight)) {
-                        return make_diagnostic(Diag::PaintList, "mask image of no sRGB asset of the list" + at);
+                         !is_page_image_asset(*list.assets[asset - 1]))) {
+                        return make_diagnostic(Diag::PaintList, "mask image of no page image asset of the list" + at);
                     }
                 }
                 if (item.blend != BlendMode::Normal && item.kind != Item::Kind::EndGroup) {
@@ -189,9 +190,10 @@ namespace weft::paint {
                         }
                         if (image.fitted &&
                             (image.asset >= list.assets.size() || !list.assets[image.asset] ||
-                             list.assets[image.asset]->encoding != Encoding::SrgbStraight || image.stroke != 0)) {
-                            return make_diagnostic(Diag::PaintList,
-                                                   "fitted image of no sRGB asset of the list, or with a stroke" + at);
+                             !is_page_image_asset(*list.assets[image.asset]) || image.stroke != 0)) {
+                            return make_diagnostic(
+                                Diag::PaintList,
+                                "fitted image of no page image asset of the list, or with a stroke" + at);
                         }
                         if (image.texture || image.fitted) {
                             if (image.texture > list.textures.size() || (image.texture && image.asset) ||
@@ -215,7 +217,8 @@ namespace weft::paint {
                             break;
                         }
                         if (image.asset < list.assets.size()
-                                ? !list.assets[image.asset]
+                                ? (!list.assets[image.asset] ||
+                                   list.assets[image.asset]->encoding == Encoding::GpuCompressed)
                                 : image.asset - list.assets.size() >= list.external_textures) {
                             return make_diagnostic(Diag::PaintList, "image payload or asset out of range" + at);
                         }
@@ -352,7 +355,8 @@ namespace weft::paint {
                         }
                         for (const auto t : e.textures) {
                             if (t >= list.assets.size() || !list.assets[t] ||
-                                list.assets[t]->encoding == Encoding::SignedDistance) {
+                                list.assets[t]->encoding == Encoding::SignedDistance ||
+                                list.assets[t]->encoding == Encoding::GpuCompressed) {
                                 return make_diagnostic(Diag::PaintList, "effect texture" + at);
                             }
                         }

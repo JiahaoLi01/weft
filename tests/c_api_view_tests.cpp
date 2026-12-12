@@ -776,7 +776,7 @@ namespace {
         };
         require(found.size() == 3 && said("url(ui/page/missing.png): no such file") &&
                     said("url(/broken.png): no such file") &&
-                    said("url(ui/img/bad.png): no image (the scene decodes PNG, JPEG and WebP)"),
+                    said("url(ui/img/bad.png): no image (the scene decodes PNG, JPEG, WebP and KTX2)"),
                 "each failure a scene diagnostic");
         require(reader.arguments, "the writer's arguments");
         weft_view_frame* frame{};

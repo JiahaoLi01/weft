@@ -58,11 +58,95 @@ namespace weft::render::d3d12 {
 
         DXGI_FORMAT image_format(SceneImage::Format format) {
             // Each format as the shader samples it: encoded premultiplied bytes as they are, data in r, sRGB decoded to
-            // linear light before filtering, linear floats.
-            return format == SceneImage::Format::Bgra   ? target_format
-                   : format == SceneImage::Format::Data ? DXGI_FORMAT_R8_UNORM
-                   : format == SceneImage::Format::Srgb ? DXGI_FORMAT_R8G8B8A8_UNORM_SRGB
-                                                        : DXGI_FORMAT_R32G32B32A32_FLOAT;
+            // linear light before filtering, linear floats, or GPU block-compressed premultiplied encoded UNORM.
+            switch (format) {
+                case SceneImage::Format::Bgra:
+                    return target_format;
+                case SceneImage::Format::Data:
+                    return DXGI_FORMAT_R8_UNORM;
+                case SceneImage::Format::Srgb:
+                    return DXGI_FORMAT_R8G8B8A8_UNORM_SRGB;
+                case SceneImage::Format::Linear:
+                    return DXGI_FORMAT_R32G32B32A32_FLOAT;
+                case SceneImage::Format::Bc1:
+                    return DXGI_FORMAT_BC1_UNORM;
+                case SceneImage::Format::Bc3:
+                    return DXGI_FORMAT_BC3_UNORM;
+                case SceneImage::Format::Bc7:
+                    return DXGI_FORMAT_BC7_UNORM;
+                case SceneImage::Format::Astc4x4:
+                case SceneImage::Format::Astc6x6:
+                case SceneImage::Format::Astc8x8:
+                default:
+                    return DXGI_FORMAT_UNKNOWN;
+            }
+        }
+
+        std::string unsupported_image_reason(const Device& gpu, const ScenePrepared& prepared) {
+            const auto check_image = [&](const SceneImage& img) -> std::string {
+                const auto fmt = image_format(img.format);
+                if (fmt == DXGI_FORMAT_UNKNOWN) {
+                    const auto info = paint::gpu_format_info(scene_image_gpu_format(img.format));
+                    return std::string("unsupported GPU texture format (") + (info.name ? info.name : "unknown") + ")";
+                }
+                if (scene_image_is_compressed(img.format) && ((img.width % 4) != 0 || (img.height % 4) != 0)) {
+                    return "D3D12 BC texture dimensions must be multiples of 4";
+                }
+                if ((img.format == SceneImage::Format::Linear || scene_image_is_compressed(img.format)) &&
+                    !gpu.filters(fmt)) {
+                    return img.format == SceneImage::Format::Linear ? "effect float texture filtering"
+                                                                    : "unsupported GPU texture format";
+                }
+                return {};
+            };
+            for (const auto& img : prepared.images) {
+                if (img) {
+                    if (auto why = check_image(*img); !why.empty()) {
+                        return why;
+                    }
+                }
+            }
+            for (const auto& img : prepared.mask_images) {
+                if (img) {
+                    if (auto why = check_image(*img); !why.empty()) {
+                        return why;
+                    }
+                }
+            }
+            for (const auto& sprite : prepared.sprites) {
+                if (sprite) {
+                    if (auto why = check_image(*sprite); !why.empty()) {
+                        return why;
+                    }
+                }
+            }
+            for (const auto& effect : prepared.effects) {
+                for (const auto& tex : effect.textures) {
+                    if (tex) {
+                        if (auto why = check_image(*tex); !why.empty()) {
+                            return why;
+                        }
+                    }
+                }
+            }
+            for (std::size_t i = 0; i < prepared.planes.size(); ++i) {
+                if (prepared.planes[i]) {
+                    if (auto why = unsupported_image_reason(gpu, *prepared.planes[i]); !why.empty()) {
+                        return why;
+                    }
+                }
+                if (prepared.layers[i]) {
+                    if (auto why = unsupported_image_reason(gpu, *prepared.layers[i]->content); !why.empty()) {
+                        return why;
+                    }
+                }
+                if (prepared.filters[i]) {
+                    if (auto why = unsupported_image_reason(gpu, *prepared.filters[i]->content); !why.empty()) {
+                        return why;
+                    }
+                }
+            }
+            return {};
         }
     } // namespace
 
@@ -394,17 +478,22 @@ namespace weft::render::d3d12 {
         if (pending.empty()) {
             return;
         }
-        // An image on an atlas page goes into its region, inside its border; others into textures of their own. Each
-        // is staged in rows of the copy's pitch at an offset the copy may start from.
+        // An image on an atlas page goes into its region, inside its border; others into textures of their own (with
+        // every mip level). Each subresource is staged with D3D12's own copyable footprints so uncompressed and block-
+        // compressed mip chains both satisfy D3D12 alignment and block-rounded footprint rules.
         constexpr auto border = std::uint32_t(weft::constants::render::scene::atlas_border);
 
-        struct Copy {
-            std::uint64_t offset{};
-            std::uint32_t width{};
-            std::uint32_t height{};
-            std::uint32_t pitch{};
+        struct SubCopy {
+            D3D12_PLACED_SUBRESOURCE_FOOTPRINT footprint{};
+            UINT num_rows{};
+            UINT64 row_bytes{};
+            UINT subresource{};
             std::uint32_t x{};
             std::uint32_t y{};
+        };
+
+        struct Copy {
+            std::vector<SubCopy> subs;
             std::vector<std::uint8_t> bordered;
         };
 
@@ -412,25 +501,68 @@ namespace weft::render::d3d12 {
         std::uint64_t staged{};
         for (std::size_t i = 0; i < pending.size(); ++i) {
             const auto& image = *pending[i];
-            ensure(image.width && image.height &&
-                       image.pixels.size() ==
-                           std::size_t(image.width) * image.height * scene_image_texel_bytes(image.format),
+            const auto level0_bytes = scene_image_level_bytes(image.format, image.width, image.height);
+            ensure(image.width && image.height && level0_bytes && image.pixels.size() == level0_bytes,
                    "scene image size");
             auto& copy = copies[i];
-            copy.width = image.width;
-            copy.height = image.height;
+            const auto fmt = image_format(image.format);
+            ensure(fmt != DXGI_FORMAT_UNKNOWN, "supported D3D12 scene image format");
             if (image.atlas) {
+                ensure(!scene_image_is_compressed(image.format) && image.mips.empty(), "compressed or mipped atlas");
                 copy.bordered = scene_atlas_pixels(image);
-                copy.x = image.atlas->x - border;
-                copy.y = image.atlas->y - border;
-                copy.width += 2 * border;
-                copy.height += 2 * border;
+                const auto w = image.width + 2 * border;
+                const auto h = image.height + 2 * border;
+                const auto row = std::uint64_t(w) * scene_image_texel_bytes(image.format);
+                const auto pitch = std::uint32_t(align(row, D3D12_TEXTURE_DATA_PITCH_ALIGNMENT));
+                staged = align(staged, D3D12_TEXTURE_DATA_PLACEMENT_ALIGNMENT);
+                SubCopy sub{};
+                sub.footprint.Offset = staged;
+                sub.footprint.Footprint = {fmt, w, h, 1, pitch};
+                sub.num_rows = h;
+                sub.row_bytes = row;
+                sub.subresource = 0;
+                sub.x = image.atlas->x - border;
+                sub.y = image.atlas->y - border;
+                copy.subs.push_back(sub);
+                staged += std::uint64_t(pitch) * h;
+                continue;
             }
-            copy.pitch = std::uint32_t(align(std::uint64_t(copy.width) * scene_image_texel_bytes(image.format),
-                                             D3D12_TEXTURE_DATA_PITCH_ALIGNMENT));
+            const auto levels = std::uint32_t(1 + image.mips.size());
+            auto lw = image.width;
+            auto lh = image.height;
+            for (const auto& mip : image.mips) {
+                lw = std::max<std::uint32_t>(1, lw / 2);
+                lh = std::max<std::uint32_t>(1, lh / 2);
+                ensure(mip.size() == scene_image_level_bytes(image.format, lw, lh), "scene image level size");
+            }
+            D3D12_RESOURCE_DESC res_desc{};
+            res_desc.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D;
+            res_desc.Width = image.width;
+            res_desc.Height = image.height;
+            res_desc.DepthOrArraySize = 1;
+            res_desc.MipLevels = UINT16(levels);
+            res_desc.Format = fmt;
+            res_desc.SampleDesc.Count = 1;
+            res_desc.Layout = D3D12_TEXTURE_LAYOUT_UNKNOWN;
+            std::vector<D3D12_PLACED_SUBRESOURCE_FOOTPRINT> footprints(levels);
+            std::vector<UINT> num_rows(levels);
+            std::vector<UINT64> row_bytes(levels);
+            UINT64 total_bytes{};
+            gpu.device->GetCopyableFootprints(&res_desc, 0, levels, 0, footprints.data(), num_rows.data(),
+                                              row_bytes.data(), &total_bytes);
             staged = align(staged, D3D12_TEXTURE_DATA_PLACEMENT_ALIGNMENT);
-            copy.offset = staged;
-            staged += std::uint64_t(copy.pitch) * copy.height;
+            const auto base_offset = staged;
+            copy.subs.reserve(levels);
+            for (std::uint32_t level = 0; level < levels; ++level) {
+                SubCopy sub{};
+                sub.footprint = footprints[level];
+                sub.footprint.Offset += base_offset;
+                sub.num_rows = num_rows[level];
+                sub.row_bytes = row_bytes[level];
+                sub.subresource = level;
+                copy.subs.push_back(sub);
+            }
+            staged += total_bytes;
         }
         const auto& staging = buffer(staged);
         std::vector<D3D12_RESOURCE_BARRIER> to_copy;
@@ -439,11 +571,16 @@ namespace weft::render::d3d12 {
         for (std::size_t i = 0; i < pending.size(); ++i) {
             const auto& image = *pending[i];
             const auto& copy = copies[i];
-            const auto& pixels = image.atlas ? copy.bordered : image.pixels;
-            const auto row = std::size_t(copy.width) * scene_image_texel_bytes(image.format);
-            for (std::uint32_t y = 0; y < copy.height; ++y) {
-                std::memcpy(static_cast<std::uint8_t*>(staging.mapped) + copy.offset + std::size_t(y) * copy.pitch,
-                            pixels.data() + y * row, row);
+            for (std::size_t s = 0; s < copy.subs.size(); ++s) {
+                const auto& sub = copy.subs[s];
+                const auto& src = image.atlas ? copy.bordered : (s == 0 ? image.pixels : image.mips[s - 1]);
+                ensure(src.size() >= std::size_t(sub.num_rows) * std::size_t(sub.row_bytes),
+                       "staged scene image subresource size");
+                for (UINT y = 0; y < sub.num_rows; ++y) {
+                    std::memcpy(static_cast<std::uint8_t*>(staging.mapped) + sub.footprint.Offset +
+                                    std::size_t(y) * sub.footprint.Footprint.RowPitch,
+                                src.data() + std::size_t(y) * std::size_t(sub.row_bytes), std::size_t(sub.row_bytes));
+                }
             }
             if (image.atlas) {
                 // A page keeps what earlier recordings put on it: it leaves the shader-readable state for these copies,
@@ -460,10 +597,10 @@ namespace weft::render::d3d12 {
                 }
                 continue;
             }
-            Texture texture{
-                pending[i],
-                gpu.image(image_format(image.format), image.width, image.height, false, D3D12_RESOURCE_STATE_COPY_DEST),
-                slot_->recording};
+            Texture texture{pending[i],
+                            gpu.image(image_format(image.format), image.width, image.height, false,
+                                      D3D12_RESOURCE_STATE_COPY_DEST, std::uint32_t(1 + image.mips.size())),
+                            slot_->recording};
             to_read.push_back(barrier(texture.image.resource.Get(), D3D12_RESOURCE_STATE_COPY_DEST, readable));
             texture.image.state = readable;
             auto& placed = textures_.emplace(image.id, std::move(texture)).first->second;
@@ -475,16 +612,17 @@ namespace weft::render::d3d12 {
         }
         for (std::size_t i = 0; i < pending.size(); ++i) {
             const auto& copy = copies[i];
-            D3D12_TEXTURE_COPY_LOCATION from{};
-            from.pResource = staging.resource.Get();
-            from.Type = D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT;
-            from.PlacedFootprint.Offset = copy.offset;
-            from.PlacedFootprint.Footprint = {destinations[i]->format, copy.width, copy.height, 1, copy.pitch};
-            D3D12_TEXTURE_COPY_LOCATION to{};
-            to.pResource = destinations[i]->resource.Get();
-            to.Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;
-            to.SubresourceIndex = 0;
-            command_->CopyTextureRegion(&to, copy.x, copy.y, 0, &from, nullptr);
+            for (const auto& sub : copy.subs) {
+                D3D12_TEXTURE_COPY_LOCATION from{};
+                from.pResource = staging.resource.Get();
+                from.Type = D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT;
+                from.PlacedFootprint = sub.footprint;
+                D3D12_TEXTURE_COPY_LOCATION to{};
+                to.pResource = destinations[i]->resource.Get();
+                to.Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;
+                to.SubresourceIndex = sub.subresource;
+                command_->CopyTextureRegion(&to, sub.x, sub.y, 0, &from, nullptr);
+            }
         }
         command_->ResourceBarrier(UINT(to_read.size()), to_read.data());
         uploads += pending.size();
@@ -600,7 +738,7 @@ namespace weft::render::d3d12 {
             } else if (const auto& drawn = prepared.images[i]) {
                 const auto& image =
                     drawn->atlas ? page({drawn->format, drawn->atlas->page}) : textures_.at(drawn->id).image;
-                views[i] = {image.resource.Get(), image.format};
+                views[i] = {image.resource.Get(), image.format, image.levels};
                 slot_->leases.push_back(drawn);
             }
         }
@@ -748,7 +886,7 @@ namespace weft::render::d3d12 {
         };
         std::vector<std::shared_ptr<const paint::EffectProgram>> effects;
         const auto view_of = [](const Image& image) {
-            return View{image.resource.Get(), image.format};
+            return View{image.resource.Get(), image.format, image.levels};
         };
         for (const auto& step : schedule.commands) {
             const auto* draw = std::get_if<SceneSchedule::Draw>(&step);
@@ -1077,32 +1215,11 @@ namespace weft::render::d3d12 {
         }
         const auto* placed = kept.prepared == prepared ? &kept.frame : nullptr;
         const auto serial = kept.prepared == prepared ? kept.serial : 0;
-        // An effect's or a url() image's translucent color texture is linear floats, which not every device filters.
-        const auto linear = [](auto&& self, const ScenePrepared& p) -> bool {
-            for (const auto& effect : p.effects) {
-                for (const auto& texture : effect.textures) {
-                    if (texture->format == SceneImage::Format::Linear) {
-                        return true;
-                    }
-                }
-            }
-            for (const auto& image : p.images) {
-                if (image && image->format == SceneImage::Format::Linear) {
-                    return true;
-                }
-            }
-            for (std::size_t i = 0; i < p.planes.size(); ++i) {
-                if ((p.planes[i] && self(self, *p.planes[i])) || (p.layers[i] && self(self, *p.layers[i]->content)) ||
-                    (p.filters[i] && self(self, *p.filters[i]->content))) {
-                    return true;
-                }
-            }
-            return false;
-        };
-        if (!gpu.filters(DXGI_FORMAT_R32G32B32A32_FLOAT) && linear(linear, *prepared)) {
+        // Check format support for all sampled textures (float filtering, BC support and 4x4 alignment).
+        if (auto why = unsupported_image_reason(gpu, *prepared); !why.empty()) {
             ++fallbacks;
-            ++reasons["effect float texture filtering"];
-            last_failure_ = "effect float texture filtering";
+            ++reasons[why];
+            last_failure_ = std::move(why);
             return false;
         }
         slot_ = &slot;

@@ -186,3 +186,62 @@ add_subdirectory("${PROJECT_SOURCE_DIR}/third_party/libwebp/source" third_party/
 # Its public headers as <webp/decode.h> and <webp/demux.h>.
 target_include_directories(webpdemux SYSTEM INTERFACE
     "$<BUILD_INTERFACE:${PROJECT_SOURCE_DIR}/third_party/libwebp/source/src>")
+
+# Offline texture encoders (linked ONLY into weft-cook and tests, never into the Weft runtime libraries).
+# bc7enc_rdo (third_party/bc7enc_rdo/README.md): pure C++ BC1/BC3/BC7 + RDO encoder and BC7 decoder without ISPC.
+set(WEFT_BC7ENC_DIR "${PROJECT_SOURCE_DIR}/third_party/bc7enc_rdo/source")
+add_library(weft_bc7enc STATIC EXCLUDE_FROM_ALL
+    "${WEFT_BC7ENC_DIR}/bc7enc.cpp"
+    "${WEFT_BC7ENC_DIR}/rgbcx.cpp"
+    "${WEFT_BC7ENC_DIR}/bc7decomp.cpp"
+    "${WEFT_BC7ENC_DIR}/bc7decomp_ref.cpp"
+    "${WEFT_BC7ENC_DIR}/ert.cpp"
+    "${WEFT_BC7ENC_DIR}/rdo_bc_encoder.cpp")
+target_include_directories(weft_bc7enc SYSTEM PUBLIC "${WEFT_BC7ENC_DIR}")
+target_compile_definitions(weft_bc7enc PUBLIC SUPPORT_BC7E=0)
+if(MSVC)
+    target_compile_definitions(weft_bc7enc PRIVATE _CRT_SECURE_NO_WARNINGS _CRT_SECURE_NO_DEPRECATE)
+    target_compile_options(weft_bc7enc PRIVATE /utf-8)
+endif()
+
+# astc-encoder 5.7.1 (third_party/astc-encoder/README.md): ARM ASTC 4x4/6x6/8x8 block encoder/decoder library.
+set(WEFT_ASTCENC_DIR "${PROJECT_SOURCE_DIR}/third_party/astc-encoder/source/Source")
+add_library(weft_astcenc STATIC EXCLUDE_FROM_ALL
+    "${WEFT_ASTCENC_DIR}/astcenc_averages_and_directions.cpp"
+    "${WEFT_ASTCENC_DIR}/astcenc_block_sizes.cpp"
+    "${WEFT_ASTCENC_DIR}/astcenc_color_quantize.cpp"
+    "${WEFT_ASTCENC_DIR}/astcenc_color_unquantize.cpp"
+    "${WEFT_ASTCENC_DIR}/astcenc_compress_symbolic.cpp"
+    "${WEFT_ASTCENC_DIR}/astcenc_compute_variance.cpp"
+    "${WEFT_ASTCENC_DIR}/astcenc_decompress_symbolic.cpp"
+    "${WEFT_ASTCENC_DIR}/astcenc_diagnostic_trace.cpp"
+    "${WEFT_ASTCENC_DIR}/astcenc_entry.cpp"
+    "${WEFT_ASTCENC_DIR}/astcenc_find_best_partitioning.cpp"
+    "${WEFT_ASTCENC_DIR}/astcenc_ideal_endpoints_and_weights.cpp"
+    "${WEFT_ASTCENC_DIR}/astcenc_image.cpp"
+    "${WEFT_ASTCENC_DIR}/astcenc_integer_sequence.cpp"
+    "${WEFT_ASTCENC_DIR}/astcenc_mathlib.cpp"
+    "${WEFT_ASTCENC_DIR}/astcenc_mathlib_softfloat.cpp"
+    "${WEFT_ASTCENC_DIR}/astcenc_partition_tables.cpp"
+    "${WEFT_ASTCENC_DIR}/astcenc_percentile_tables.cpp"
+    "${WEFT_ASTCENC_DIR}/astcenc_pick_best_endpoint_format.cpp"
+    "${WEFT_ASTCENC_DIR}/astcenc_quantization.cpp"
+    "${WEFT_ASTCENC_DIR}/astcenc_symbolic_physical.cpp"
+    "${WEFT_ASTCENC_DIR}/astcenc_weight_align.cpp"
+    "${WEFT_ASTCENC_DIR}/astcenc_weight_quant_xfer_tables.cpp")
+target_include_directories(weft_astcenc SYSTEM PUBLIC "${WEFT_ASTCENC_DIR}")
+target_compile_features(weft_astcenc PRIVATE cxx_std_14)
+if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|AMD64|amd64)$" OR CMAKE_GENERATOR_PLATFORM STREQUAL "x64")
+    target_compile_definitions(weft_astcenc PRIVATE
+        ASTCENC_NEON=0 ASTCENC_SVE=0 ASTCENC_SSE=20 ASTCENC_AVX=0 ASTCENC_POPCNT=0 ASTCENC_F16C=0 ASTCENC_X86_GATHERS=0)
+elseif(CMAKE_SYSTEM_PROCESSOR MATCHES "^(aarch64|arm64|ARM64)$")
+    target_compile_definitions(weft_astcenc PRIVATE
+        ASTCENC_NEON=1 ASTCENC_SVE=0 ASTCENC_SSE=0 ASTCENC_AVX=0 ASTCENC_POPCNT=0 ASTCENC_F16C=0)
+else()
+    target_compile_definitions(weft_astcenc PRIVATE
+        ASTCENC_NEON=0 ASTCENC_SVE=0 ASTCENC_SSE=0 ASTCENC_AVX=0 ASTCENC_POPCNT=0 ASTCENC_F16C=0)
+endif()
+if(MSVC)
+    target_compile_definitions(weft_astcenc PRIVATE _CRT_SECURE_NO_WARNINGS)
+    target_compile_options(weft_astcenc PRIVATE /utf-8)
+endif()

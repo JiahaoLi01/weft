@@ -1,6 +1,7 @@
 #pragma once
 
 #include "base/result.hpp"
+#include "paint/gpu_format.hpp"
 #include "paint/rounded_clip.hpp"
 
 #include <array>
@@ -31,14 +32,16 @@ namespace weft::paint {
     using ColorMatrix = std::array<float, 20>;
     inline constexpr ColorMatrix identity_color_matrix{1, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 1, 0};
 
-    // Texel encodings of an asset. The values equal weft_render_encoding.
+    // Texel encodings of an asset. The first three values equal weft_render_encoding.
     enum class Encoding {
         SrgbStraight,
         Coverage,
-        SignedDistance
+        SignedDistance,
+        GpuCompressed
     };
 
-    // Immutable pixels: straight sRGB RGBA8, an 8-bit coverage mask, or 8-bit signed distances.
+    // Immutable pixels: straight sRGB RGBA8, an 8-bit coverage mask, 8-bit signed distances, or GPU block-compressed
+    // premultiplied encoded UNORM blocks (gpu_format != None, optional smaller mip levels in mips).
     struct Asset {
         std::uint32_t width{};
         std::uint32_t height{};
@@ -46,7 +49,19 @@ namespace weft::paint {
         std::vector<std::uint8_t> bytes;
         // Distance range in source texels of a SignedDistance asset.
         float spread{};
+        // Block-compressed format when encoding == GpuCompressed (None otherwise).
+        GpuFormat gpu_format{};
+        // Smaller mip levels (level 1..N-1) of a GpuCompressed asset; empty for uncompressed or single-level assets.
+        std::vector<std::vector<std::uint8_t>> mips;
     };
+
+    inline bool is_page_image_asset(const Asset& a) noexcept {
+        if (a.encoding == Encoding::SrgbStraight) {
+            return true;
+        }
+        return a.encoding == Encoding::GpuCompressed &&
+               gpu_format_valid_levels(a.gpu_format, a.width, a.height, a.bytes, a.mips);
+    }
 
     // Values equal the gradient codes of the shared shaders (src/render/shaders/scene.hlsl).
     enum class GradientKind : std::uint8_t {

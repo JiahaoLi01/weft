@@ -125,7 +125,14 @@ namespace weft {
             // color texture.
             Srgb,
             // Linear premultiplied RGBA floats: an effect's translucent color texture.
-            Linear
+            Linear,
+            // GPU block-compressed premultiplied encoded sRGB UNORM page images (from KTX2, never placed on an atlas).
+            Bc1,
+            Bc3,
+            Bc7,
+            Astc4x4,
+            Astc6x6,
+            Astc8x8
         };
 
         std::uint64_t id{};
@@ -133,8 +140,8 @@ namespace weft {
         std::uint32_t height{};
         Format format{};
         std::vector<std::uint8_t> pixels;
-        // Its smaller levels (scene_image_mips), which a texture of its own samples when it is drawn smaller: a page's
-        // image. Empty for an image of one level.
+        // Its smaller levels (scene_image_mips, or compressed levels from KTX2), which a texture of its own samples
+        // when it is drawn smaller: a page's image. Empty for an image of one level.
         std::vector<std::vector<std::uint8_t>> mips;
         // On an atlas page, or (none) a texture of its own.
         std::optional<SceneAtlasPlace> atlas;
@@ -147,9 +154,79 @@ namespace weft {
     std::vector<std::vector<std::uint8_t>> scene_image_mips(const std::vector<std::uint8_t>& pixels, std::uint32_t width,
                                                             std::uint32_t height);
 
-    // The bytes of one texel of an image format.
-    inline std::size_t scene_image_texel_bytes(SceneImage::Format format) {
+    inline constexpr paint::GpuFormat scene_image_gpu_format(SceneImage::Format format) noexcept {
+        switch (format) {
+            case SceneImage::Format::Bc1:
+                return paint::GpuFormat::Bc1Unorm;
+            case SceneImage::Format::Bc3:
+                return paint::GpuFormat::Bc3Unorm;
+            case SceneImage::Format::Bc7:
+                return paint::GpuFormat::Bc7Unorm;
+            case SceneImage::Format::Astc4x4:
+                return paint::GpuFormat::Astc4x4Unorm;
+            case SceneImage::Format::Astc6x6:
+                return paint::GpuFormat::Astc6x6Unorm;
+            case SceneImage::Format::Astc8x8:
+                return paint::GpuFormat::Astc8x8Unorm;
+            default:
+                return paint::GpuFormat::None;
+        }
+    }
+
+    inline constexpr SceneImage::Format scene_image_format_from_gpu(paint::GpuFormat format) noexcept {
+        switch (format) {
+            case paint::GpuFormat::Bc1Unorm:
+                return SceneImage::Format::Bc1;
+            case paint::GpuFormat::Bc3Unorm:
+                return SceneImage::Format::Bc3;
+            case paint::GpuFormat::Bc7Unorm:
+                return SceneImage::Format::Bc7;
+            case paint::GpuFormat::Astc4x4Unorm:
+                return SceneImage::Format::Astc4x4;
+            case paint::GpuFormat::Astc6x6Unorm:
+                return SceneImage::Format::Astc6x6;
+            case paint::GpuFormat::Astc8x8Unorm:
+                return SceneImage::Format::Astc8x8;
+            default:
+                return SceneImage::Format::Bgra;
+        }
+    }
+
+    inline constexpr bool scene_image_is_compressed(SceneImage::Format format) noexcept {
+        return scene_image_gpu_format(format) != paint::GpuFormat::None;
+    }
+
+    // The bytes of one texel of an uncompressed image format (0 for block-compressed formats).
+    inline constexpr std::size_t scene_image_texel_bytes(SceneImage::Format format) noexcept {
+        if (scene_image_is_compressed(format)) {
+            return 0;
+        }
         return format == SceneImage::Format::Data ? 1 : format == SceneImage::Format::Linear ? 4 * sizeof(float) : 4;
+    }
+
+    // The byte width of one row of texels (uncompressed) or one row of compressed blocks (block-compressed).
+    inline constexpr std::size_t scene_image_row_bytes(SceneImage::Format format, std::uint32_t width) noexcept {
+        if (const auto gpu = scene_image_gpu_format(format); gpu != paint::GpuFormat::None) {
+            return paint::gpu_format_row_bytes(gpu, width);
+        }
+        return std::size_t(width) * scene_image_texel_bytes(format);
+    }
+
+    // The number of rows of texels (uncompressed) or rows of compressed blocks (block-compressed).
+    inline constexpr std::uint32_t scene_image_row_count(SceneImage::Format format, std::uint32_t height) noexcept {
+        if (const auto gpu = scene_image_gpu_format(format); gpu != paint::GpuFormat::None) {
+            return paint::gpu_format_row_count(gpu, height);
+        }
+        return height;
+    }
+
+    // The exact byte size of one mip level of width x height texels.
+    inline constexpr std::size_t scene_image_level_bytes(SceneImage::Format format, std::uint32_t width,
+                                                         std::uint32_t height) noexcept {
+        if (const auto gpu = scene_image_gpu_format(format); gpu != paint::GpuFormat::None) {
+            return paint::gpu_format_level_bytes(gpu, width, height);
+        }
+        return scene_image_row_bytes(format, width) * std::size_t(height);
     }
 
     // An atlas page: the format of its images (Bgra or Data) and its number among the preparer's pages of that format.

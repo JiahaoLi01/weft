@@ -44,7 +44,7 @@ weft_view_create(runtime, &view_desc, &view);
 
 ### 资源加载与持久化存储
 
-- **资源回调**：通过 `weft_view_set_resource_reader` 注册宿主文件读取回调（例如对接 Unreal Pak、Unity Addressables 或虚拟文件系统），页面的 `<img>`、`background-image: url(...)` 与 `@font-face` 均经此统一加载。
+- **资源回调**：通过 `weft_view_set_resource_reader` 注册宿主文件读取回调（例如对接 Unreal Pak、Unity Addressables 或虚拟文件系统），页面的 `<img>`、`background-image: url(...)`、`border-image-source`、`mask-image` 与 `@font-face` 均经此统一加载；图像按文件头魔数自动识别 PNG / JPEG / WebP / **KTX 2.0 GPU 压缩纹理**，Shipping 构型可直接优先返回 `weft-cook` 生成的 `.ktx2` sidecar 而无需改动任何页面 URL（详见 [GPU 压缩纹理与离线烘焙管线](gpu-textures.md)）。
 - **本地存储持久化**：使用 `weft_view_set_storage_item` 在加载页面前恢复 `localStorage`，帧末通过 `weft_view_get_storage` 按修订号增量读取变更并写入游戏存档。
 - **剪贴板与诊断**：通过 `weft_view_set_clipboard` 对接系统剪贴板；每帧调用 `weft_view_drain_diagnostics` 收集脚本异常、样式警告与 `console` 日志并转发至引擎日志系统。
 

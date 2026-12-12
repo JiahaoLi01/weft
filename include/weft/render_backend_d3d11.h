@@ -71,9 +71,9 @@ weft_render_result weft_render_d3d11_create(const weft_render_d3d11_desc* desc, 
 /* The backend's external texture extension (render_external_texture.h) for weft_renderer_install_external_backend,
  * before the renderer's first frame: host textures a View's page shows by name (weft_render_scene_frame::textures),
  * each a weft_render_d3d11_texture of the backend's device (32 at once, 256 MiB), one import per resource at a time,
- * frozen or live; linear RGBA8 and RGBA16F, and RGBA32F where the device filters it. A pass does not draw into a texture
- * its frame binds (WEFT_RENDER_INVALID_STATE). The table borrows the backend; its external quad frames are
- * WEFT_RENDER_UNSUPPORTED_FEATURE. */
+ * frozen or live; linear RGBA8 and RGBA16F, RGBA32F where the device filters it, and BC1/BC3/BC7 (linear and sRGB)
+ * where the device filters them. A pass does not draw into a texture its frame binds (WEFT_RENDER_INVALID_STATE).
+ * The table borrows the backend; its external quad frames are WEFT_RENDER_UNSUPPORTED_FEATURE. */
 weft_render_result weft_render_d3d11_external(weft_render_d3d11* backend,
                                               weft_render_external_backend* out_table) WEFT_RENDER_D3D11_NOEXCEPT;
 /* After weft_renderer_destroy succeeded. */

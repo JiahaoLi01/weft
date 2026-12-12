@@ -44,15 +44,25 @@ namespace weft::render::d3d11 {
     ViewBackend::~ViewBackend() = default;
 
     weft_render_external_backend ViewBackend::external() {
-        // Every device samples and filters 8-bit RGBA and BGRA, linear or sRGB, and RGBA16F; RGBA32F where it says so.
+        // Every device samples and filters 8-bit RGBA and BGRA, linear or sRGB, and RGBA16F; RGBA32F and BC1/BC3/BC7
+        // where the device supports shader sampling.
         std::uint32_t formats = (1u << WEFT_RENDER_TARGET_LINEAR_RGBA8) | (1u << WEFT_RENDER_TARGET_SRGB_RGBA8) |
                                 (1u << WEFT_RENDER_TARGET_LINEAR_BGRA8) | (1u << WEFT_RENDER_TARGET_SRGB_BGRA8) |
                                 (1u << WEFT_RENDER_TARGET_LINEAR_RGBA16F);
-        UINT support{};
-        if (SUCCEEDED(device_->CheckFormatSupport(DXGI_FORMAT_R32G32B32A32_FLOAT, &support)) &&
-            (support & D3D11_FORMAT_SUPPORT_SHADER_SAMPLE)) {
-            formats |= 1u << WEFT_RENDER_TARGET_LINEAR_RGBA32F;
-        }
+        const auto check_add = [&](DXGI_FORMAT dxgi, std::uint32_t weft_fmt) {
+            UINT support{};
+            if (SUCCEEDED(device_->CheckFormatSupport(dxgi, &support)) &&
+                (support & D3D11_FORMAT_SUPPORT_SHADER_SAMPLE)) {
+                formats |= 1u << weft_fmt;
+            }
+        };
+        check_add(DXGI_FORMAT_R32G32B32A32_FLOAT, WEFT_RENDER_TARGET_LINEAR_RGBA32F);
+        check_add(DXGI_FORMAT_BC1_UNORM, WEFT_RENDER_TARGET_LINEAR_BC1);
+        check_add(DXGI_FORMAT_BC1_UNORM_SRGB, WEFT_RENDER_TARGET_SRGB_BC1);
+        check_add(DXGI_FORMAT_BC3_UNORM, WEFT_RENDER_TARGET_LINEAR_BC3);
+        check_add(DXGI_FORMAT_BC3_UNORM_SRGB, WEFT_RENDER_TARGET_SRGB_BC3);
+        check_add(DXGI_FORMAT_BC7_UNORM, WEFT_RENDER_TARGET_LINEAR_BC7);
+        check_add(DXGI_FORMAT_BC7_UNORM_SRGB, WEFT_RENDER_TARGET_SRGB_BC7);
         return make_c_external_backend(
             *this, {formats, std::uint32_t(imports_.size()), constants::render::view_external_texture_bytes});
     }

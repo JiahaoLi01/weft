@@ -143,6 +143,13 @@ weft_add_test(NAME scene_schedule_contract COMMAND weft_scene_schedule_tests)
 # The smaller levels of a page's image, as Chrome's Skia builds mipmaps (image_scale_browser_reference_metal draws them).
 weft_add_executable(weft_scene_image_mips_tests SOURCES scene_image_mips_tests.cpp LINK weft::scene_native)
 weft_add_test(NAME scene_image_mips_contract COMMAND weft_scene_image_mips_tests)
+# GPU block-compressed textures (KTX2 codec, ViewImages sniffing, paint/scene pass-through, weft-cook, external C ABI).
+if(TARGET weft_cook_lib)
+    weft_add_executable(weft_gpu_texture_tests SOURCES gpu_texture_tests.cpp
+        LINK weft_cook_lib weft::view weft::scene_native weft::render weft::paint)
+    weft_add_test(NAME gpu_texture_contract COMMAND weft_gpu_texture_tests TIMEOUT 120)
+    weft_add_test(NAME weft_cook_cli_help COMMAND weft-cook --help)
+endif()
 
 # UI shader effects the renderer tests draw (cmake/WeftEffects.cmake), compiled for every backend built here.
 add_library(weft_test_effects STATIC)
@@ -623,6 +630,19 @@ if(WIN32)
             SOURCE_DIR LARGE_STACK)
     weft_add_test(NAME render_d3d12_view_contract COMMAND weft_render_d3d12_view_tests TIMEOUT 180)
     set_tests_properties(render_d3d12_view_contract PROPERTIES SKIP_RETURN_CODE 77)
+    # GPU block-compressed textures (page KTX2 + mipmaps + external BC7) on D3D11 (WARP), D3D12 (WARP + debug), Vulkan.
+    if(TARGET weft_cook_lib)
+        set(gpu_tex_links weft_cook_lib weft::core weft::view weft::scene_d3d11 weft::scene_d3d12 d3d11 d3d12 dxgi ole32)
+        if(WEFT_RENDER_VULKAN)
+            list(APPEND gpu_tex_links weft::scene_vulkan)
+        endif()
+        weft_add_executable(weft_render_gpu_texture_tests SOURCES render_gpu_texture_tests.cpp
+            LINK ${gpu_tex_links} LARGE_STACK)
+        if(WEFT_RENDER_VULKAN)
+            target_compile_definitions(weft_render_gpu_texture_tests PRIVATE WEFT_TEST_VULKAN)
+        endif()
+        weft_add_test(NAME render_gpu_texture_contract COMMAND weft_render_gpu_texture_tests TIMEOUT 180)
+    endif()
     # The CRPG UI's smoke as a UI shader effect against the original's tick on the CPU, on both scene passes.
     weft_add_executable(weft_render_crpg_smoke_tests SOURCES render_crpg_smoke_tests.cpp
         LINK ${scene_effect_links} weft_gallery_effects windowscodecs ole32 SOURCE_DIR)

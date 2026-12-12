@@ -88,32 +88,73 @@ namespace weft::render::metal {
         }
         const auto* placed = kept.prepared == prepared ? &kept.frame : nullptr;
         const auto serial = kept.prepared == prepared ? kept.serial : 0;
-        // An effect's or a url() image's translucent color texture is linear floats, which not every device filters.
-        const auto linear = [](auto&& self, const ScenePrepared& p) -> bool {
+        // Check device support for all sampled textures (float filtering, BC and ASTC compression).
+        const auto unsupported = [&](auto&& self, const ScenePrepared& p) -> std::string {
+            const auto check_image = [&](const SceneImage& img) -> std::string {
+                if (img.format == SceneImage::Format::Linear && !float_filtering_) {
+                    return "effect float texture filtering";
+                }
+                if (const auto gpu = scene_image_gpu_format(img.format); gpu != paint::GpuFormat::None) {
+                    const auto info = paint::gpu_format_info(gpu);
+                    if ((info.is_bc && !bc_supported_) || (info.is_astc && !astc_supported_)) {
+                        return std::string("unsupported GPU texture format (") + info.name + ")";
+                    }
+                }
+                return {};
+            };
             for (const auto& effect : p.effects) {
                 for (const auto& texture : effect.textures) {
-                    if (texture->format == SceneImage::Format::Linear) {
-                        return true;
+                    if (texture) {
+                        if (auto why = check_image(*texture); !why.empty()) {
+                            return why;
+                        }
                     }
                 }
             }
             for (const auto& image : p.images) {
-                if (image && image->format == SceneImage::Format::Linear) {
-                    return true;
+                if (image) {
+                    if (auto why = check_image(*image); !why.empty()) {
+                        return why;
+                    }
+                }
+            }
+            for (const auto& mask : p.mask_images) {
+                if (mask) {
+                    if (auto why = check_image(*mask); !why.empty()) {
+                        return why;
+                    }
+                }
+            }
+            for (const auto& sprite : p.sprites) {
+                if (sprite) {
+                    if (auto why = check_image(*sprite); !why.empty()) {
+                        return why;
+                    }
                 }
             }
             for (std::size_t i = 0; i < p.planes.size(); ++i) {
-                if ((p.planes[i] && self(self, *p.planes[i])) || (p.layers[i] && self(self, *p.layers[i]->content)) ||
-                    (p.filters[i] && self(self, *p.filters[i]->content))) {
-                    return true;
+                if (p.planes[i]) {
+                    if (auto why = self(self, *p.planes[i]); !why.empty()) {
+                        return why;
+                    }
+                }
+                if (p.layers[i]) {
+                    if (auto why = self(self, *p.layers[i]->content); !why.empty()) {
+                        return why;
+                    }
+                }
+                if (p.filters[i]) {
+                    if (auto why = self(self, *p.filters[i]->content); !why.empty()) {
+                        return why;
+                    }
                 }
             }
-            return false;
+            return {};
         };
-        if (!float_filtering_ && linear(linear, *prepared)) {
+        if (auto why = unsupported(unsupported, *prepared); !why.empty()) {
             ++fallbacks;
-            ++reasons["effect float texture filtering"];
-            last_failure_ = "effect float texture filtering";
+            ++reasons[why];
+            last_failure_ = std::move(why);
             return false;
         }
         slot_ = &slot;

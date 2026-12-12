@@ -657,7 +657,7 @@ typedef struct weft_resource_writer weft_resource_writer;
 weft_result weft_resource_writer_set(weft_resource_writer* writer, const void* bytes, size_t size);
 
 /* Reads a file a page names: a scene page's image (an img's src, a url() of background-image or border-image-source:
- * a PNG, JPEG or WebP file, told apart by its bytes), or a font of its @font-face rules (a forgiving page's: a TrueType
+ * a PNG, JPEG, WebP or KTX2 GPU-compressed file, told apart by its bytes), or a font of its @font-face rules (a forgiving page's: a TrueType
  * or OpenType file), by its path, the URL resolved against weft_page_desc::base (its "." and ".." segments removed; a
  * URL with a scheme or one that starts with '/' as written, without a query or fragment). A data: URL is not read: its
  * bytes are in it. It runs on the owner thread while the View loads its page (fonts) or lays its scene out (images),

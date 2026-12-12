@@ -5,6 +5,7 @@
 #include "constants/view.hpp"
 
 #include "view/view_image_codecs.hpp"
+#include "view/view_image_ktx2.hpp"
 
 #include <lodepng.h>
 
@@ -161,11 +162,16 @@ namespace weft {
         std::optional<std::string> within_bounds(const paint::Asset& out);
 
         // An image file's pixels into out by what its bytes are, as Chrome sniffs an image (its signature, not its
-        // name or declared type): PNG, JPEG or WebP; why not, on failure, naming the formats the scene does not decode.
+        // name or declared type): PNG, JPEG, WebP or KTX2; why not, on failure, naming the formats the scene does not
+        // decode.
         std::optional<std::string> decode_image(std::span<const std::uint8_t> bytes, paint::Asset& out) {
             std::optional<std::string> why;
             if (starts(bytes, "\x89PNG\r\n\x1a\n")) {
                 return decode_png(bytes, out);
+            }
+            if (starts(bytes, "\xabKTX 20\xbb\r\n\x1a\n")) {
+                return view_codecs::decode_ktx2(bytes, constants::view::max_image_side,
+                                                constants::view::max_image_pixels, out);
             }
             if (starts(bytes, "\xff\xd8\xff")) {
                 why = view_codecs::decode_jpeg(bytes, constants::view::max_image_side,
@@ -187,7 +193,7 @@ namespace weft {
                                    : starts(bytes, "ftypavif", 4) || starts(bytes, "ftypavis", 4) ? "an AVIF image"
                                    : starts(bytes, "<svg", text) || starts(bytes, "<?xml", text)  ? "an SVG image"
                                                                                                   : "no image";
-                return std::string(kind) + " (the scene decodes PNG, JPEG and WebP)";
+                return std::string(kind) + " (the scene decodes PNG, JPEG, WebP and KTX2)";
             }
             if (why) {
                 return why;
@@ -371,10 +377,14 @@ namespace weft {
             // Its size without its pixels: a diagnostic, and the image drawn as nothing.
             fail(*why);
         }
-        if (bytes_ + decoded.bytes.size() > constants::view::max_image_bytes) {
+        std::size_t decoded_bytes = decoded.bytes.size();
+        for (const auto& mip : decoded.mips) {
+            decoded_bytes += mip.size();
+        }
+        if (bytes_ + decoded_bytes > constants::view::max_image_bytes) {
             return fail("past the page's " + std::to_string(constants::view::max_image_bytes) + " bytes of images");
         }
-        bytes_ += decoded.bytes.size();
+        bytes_ += decoded_bytes;
         return std::make_shared<const paint::Asset>(std::move(decoded));
     }
 } // namespace weft

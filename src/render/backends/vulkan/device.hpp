@@ -111,6 +111,9 @@ namespace weft::render::vulkan {
         std::uint32_t api_version{};
         std::uint32_t driver_version{};
         bool discrete{};
+        bool bc_compression{};
+        bool astc_ldr_compression{};
+        VkDeviceSize optimal_copy_offset_alignment{1};
         // The validation layer is enabled, and with it synchronization validation; the device presents.
         bool validation{};
         bool synchronization{};

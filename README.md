@@ -200,7 +200,7 @@ ctest --preset windows-release
 | `samples/` | 引擎宿主集成示例：Windows 多后端宿主、macOS / iOS Metal 宿主、3D 游戏内 UI 示例与自定义着色器效果示例 |
 | `examples/` | 界面示例集：动态 SVG Logo、React + Vite 应用、BiDi 混排、动画、图片、触控、KaTeX 与自定义视觉特效 |
 | `tests/` | 自动化契约测试与 Chrome 逐像素/几何/命中对照测试套件 |
-| `tools/` | DevTools 热重载监视器、CSS 兼容性报告工具、Chrome 布局比对脚本与参考夹具生成工具 |
+| `tools/` | 离线 GPU 纹理烘焙工具（`weft-cook`）、DevTools 热重载监视器、CSS 兼容性报告工具、Chrome 布局比对脚本与参考夹具生成工具 |
 | `third_party/` | 离线固定版本的第三方依赖与许可证清单 |
 | `docs/` | 产品架构与集成参考文档 |
 
@@ -212,6 +212,7 @@ ctest --preset windows-release
 | [引擎集成与宿主通信指南](docs/engine-communication.md) | C ABI 生命周期、事件/调用/视图模型、3D 世界锚点、外部纹理、键鼠/触控/IME/手柄与空间导航 |
 | [渲染后端集成指南](docs/render-backend-api.md) | D3D11 / D3D12 / Vulkan / Metal 后端接入、命令列表录制、Fence 同步与自定义后端开发 |
 | [3D 游戏内 UI（导出纹理）](docs/ingame-ui.md) | 零拷贝导出纹理环、线性预乘与自动 Mipmap、3D 表面射线输入与性能要点 |
+| [GPU 压缩纹理与离线烘焙管线](docs/gpu-textures.md) | KTX 2.0（BC1/BC3/BC7、ASTC 4×4/6×6/8×8）直传、离线 `weft-cook` 工具、Shipping 打包接入与外部压缩纹理导入 |
 | [Web 标准兼容参考](docs/compatibility.md) | 支持的 HTML/DOM、CSS 选择器与布局、视觉特效、动画、图片格式、BiDi/CJK 排版与前端库支持 |
 | [自定义 UI 着色器效果](docs/effects.md) | HLSL 像素效果编写规范、背景读取（折射/热浪/毛玻璃）、离线编译与运行时注册 |
 | [开发者工具与热重载](docs/devtools.md) | Dev / Release 双构型部署、Chrome DevTools 接入、热重载与 CI 自动化诊断 |
@@ -224,7 +225,8 @@ Weft 内置并锁定了以下成熟的开源基础组件（完整版本与许可
 - **脚本引擎**：[QuickJS-ng](https://github.com/quickjs-ng/quickjs)
 - **布局引擎**：[Yoga](https://yogalayout.dev/)
 - **排版与字形**：[HarfBuzz](https://harfbuzz.github.io/) · [FreeType](https://freetype.org/) · [SheenBidi](https://github.com/Tehreer/SheenBidi) · [libunibreak](https://github.com/adah1972/libunibreak)
-- **图像解码**：[libjpeg-turbo](https://libjpeg-turbo.org/) · [libwebp](https://chromium.googlesource.com/webm/libwebp) · [lodepng](https://lodev.org/lodepng/)
+- **图像解码**：[libjpeg-turbo](https://libjpeg-turbo.org/) · [libwebp](https://chromium.googlesource.com/webm/libwebp) · [lodepng](https://lodev.org/lodepng/)（以及内置零依赖 KTX 2.0 解析器）
+- **离线纹理编码（仅链接至 `weft-cook` 与测试，不进入运行时）**：[bc7enc_rdo](https://github.com/richgel999/bc7enc_rdo) · [astc-encoder](https://github.com/ARM-software/astc-encoder)
 
 ## 引擎插件
 

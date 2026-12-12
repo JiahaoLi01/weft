@@ -53,9 +53,9 @@ Weft 支持两种页面样式解析策略（通过 `weft_page_desc::flags` 配�
 
 ## 5. 图像与媒体资产
 
-- **解码格式**：原生集成 PNG（`lodepng`）、JPEG（`libjpeg-turbo`）与 WebP（`libwebp`），支持通过宿主资源回调加载本地/打包文件以及内联 `data:` URL。
+- **解码格式**：原生集成 PNG（`lodepng`）、JPEG（`libjpeg-turbo`）、WebP（`libwebp`）以及零第三方依赖的 **KTX 2.0 GPU 块压缩纹理**（BC1 / BC3 / BC7、ASTC 4×4 / 6×6 / 8×8 UNORM，含完整 Mipmap 链直传 GPU），按文件头魔数自动识别；支持通过宿主资源回调加载本地/打包文件、内联 `data:` URL，以及配套离线工具 `weft-cook` 实现 Shipping 期自动压缩（详见 [GPU 压缩纹理与离线烘焙管线](gpu-textures.md)）。
 - **`<img>` 与背景图**：完整支持 `HTMLImageElement`、`new Image()`、`decode()`、`onload` / `onerror`、固有宽高与 `aspect-ratio` 排版、`object-fit`（`fill` / `contain` / `cover` / `none` / `scale-down`）、`object-position`、`image-rendering` 与多级 Mip 缩放质量控制。
-- **引擎实时纹理**：通过 `background-image: -weft-texture(name)` 零拷贝嵌入引擎 GPU 渲染目标。
+- **引擎实时纹理**：通过 `background-image: -weft-texture(name)` 零拷贝嵌入引擎 GPU 渲染目标及块压缩纹理（BC1/BC3/BC7、ASTC 4×4/6×6/8×8）。
 
 ## 6. 国际化排版与双向文字（CJK & BiDi）
 

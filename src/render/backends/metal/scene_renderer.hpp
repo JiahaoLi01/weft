@@ -195,6 +195,8 @@ namespace weft::render::metal {
         id<MTLTexture> blank_texture_;
         id<MTLBuffer> blank_buffer_;
         bool float_filtering_{};
+        bool bc_supported_{};
+        bool astc_supported_{};
         std::unordered_map<std::uint64_t, Texture> textures_;
         // The preparer's atlas pages by format and page number.
         std::map<std::array<std::uint32_t, 2>, Image> pages_;
