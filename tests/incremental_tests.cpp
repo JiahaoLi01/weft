@@ -810,9 +810,40 @@ namespace {
         std::cout << "PASS incremental particles: 240 updates against full builds\n";
     }
 
+    void atomic_widths() {
+        auto& text = weft::testing::thread_scene_text();
+        weft::testing::NativeScene s;
+        const auto add = [&](auto& parent, const char* style) -> auto& {
+            auto& n = s.html("span");
+            s.set(n, "style", style);
+            s.tree.insert(parent, n, nullptr);
+            return n;
+        };
+        auto& table = add(*s.root, "display:inline-table;border-collapse:collapse");
+        auto& row = add(table, "display:table-row");
+        auto& cell = add(row, "display:table-cell");
+        add(cell, "display:block;width:20px;height:8px");
+        weft::SceneSolver solver("", "", text);
+        weft::SceneFrame frame;
+        // The min-content and max-content runs ask for 0 and unbounded space. The final
+        // placement must still resolve the table's margin against the actual line width.
+        for (int step = 0; step < 6; ++step) {
+            const bool relative = step % 2 != 0;
+            const float width = 100.f + 20.f * step;
+            s.set(table, "style",
+                  relative ? "display:inline-table;border-collapse:collapse;margin-left:10%"
+                           : "display:inline-table;border-collapse:collapse;margin-left:5px");
+            solver.update(s.tree.snapshot(*s.root), frame, width, 100, step * 16.0);
+            const auto& box = std::as_const(frame.root.children)[0].box;
+            require(box[0] == (relative ? width / 10.f : 5.f) && box[2] == 20 && box[3] == 8,
+                    "table position or cell size changed between measurement and placement");
+        }
+    }
+
     // An element's text beside its children: a span that turns block, absolute or hidden changes how the element's text
     // nodes show (an inline formatting context or not), though nothing of the element changes.
     void inline_differential() {
+        atomic_widths();
         auto& text = weft::testing::thread_scene_text();
         weft::testing::NativeScene s;
         auto& line = s.html("div");
@@ -892,7 +923,68 @@ namespace {
             require(frame.root == expected.root,
                     "the kept inline contexts lay out other lines than a full build at step " + std::to_string(step));
         }
+        // A paragraph's inline context and the display cache both keep its storage. Once it has gone from
+        // the scene, neither cache may keep it alive for the other indefinitely.
+        incremental.update(s.tree.snapshot(*s.root), frame, 401, 300, 1300);
+        weft::SceneDisplayCache cache;
+        const std::weak_ptr<const weft::SceneNode> retired = frame.root.children.handle(1);
+        cache.keep_extent(frame.root.children.handle(1), std::nullopt);
+        texts.front()->data = "replacement";
+        s.tree.changed(*texts.front());
+        for (int i = 0; i < 4; ++i) {
+            incremental.update(s.tree.snapshot(*s.root), frame, 402 + float(i), 300, 1320 + i * 16.0);
+            cache.begin_pass(0);
+        }
+        require(retired.expired(), "the inline and extent caches kept a retired paragraph alive for each other");
         std::cout << "PASS kept inline contexts: 80 whole layouts against full builds\n";
+    }
+
+    void fixed_flex_differential() {
+        auto& text = weft::testing::thread_scene_text();
+        for (const auto* alignment : {"center", "baseline"}) {
+            weft::testing::NativeScene s;
+            s.set(*s.root, "style", "display:block");
+            auto& row = s.html("div");
+            s.set(row, "style",
+                  std::string("position:relative;display:flex;flex-direction:row;align-items:") + alignment +
+                      ";height:75px;overflow:auto");
+            s.tree.insert(*s.root, row, nullptr);
+            auto& lead = s.html("div");
+            s.set(lead, "style", "width:40px;height:24px;flex-shrink:0");
+            s.tree.insert(row, lead, nullptr);
+            std::array<weft::dom::Node*, 2> labels;
+            for (auto& label : labels) {
+                auto& item = s.html("div");
+                s.set(item, "style",
+                      "display:flex;position:relative;box-sizing:border-box;width:180px;"
+                      "flex-grow:0;flex-shrink:0;flex-basis:180px;height:50px;align-items:center;"
+                      "border:2px solid #222222;padding:3px");
+                s.tree.insert(row, item, nullptr);
+                label = &s.html("div");
+                s.tree.insert(item, *label, nullptr);
+                auto& words = s.tree.create(weft::constants::text_node_type, "#text", "", s.document->identity);
+                words.data = "A label long enough to wrap";
+                s.tree.insert(*label, words, nullptr);
+            }
+            weft::SceneSolver incremental("", "", text);
+            weft::SceneSolver full("", "", text, false);
+            weft::SceneFrame frame;
+            for (int step = 0; step < 24; ++step) {
+                const auto size = std::to_string(11 + step % 7);
+                s.set(*labels[0], "style", "display:block;font-size:" + size + "px;width:70%");
+                if (step % 2 == 0) {
+                    s.set(*labels[1], "style", "font-size:" + size + "px;max-width:115px");
+                }
+                const auto dom = s.tree.snapshot(*s.root);
+                incremental.update(dom, frame, 320, 200, step * 16.0);
+                const auto expected = full.frame(dom, 320, 200, step * 16.0);
+                require(frame.root == expected.root && same_elements(frame.elements, expected.elements),
+                        "a fixed flex item differs from a full layout at step " + std::to_string(step));
+            }
+            const bool baseline = std::string_view(alignment) == "baseline";
+            require(incremental.work().partial_layouts == (baseline ? 0u : 23u),
+                    "only a fixed flex item without an external baseline lays out apart");
+        }
     }
 
     // Layouts of the subtrees around what changed (absolute boxes with an inset on each axis, laid out apart in their
@@ -900,6 +992,7 @@ namespace {
     // blocks with padding and borders in px or percentages, static boxes between, text that wraps, and changes to
     // all of them, to positions and to the tree.
     void layout_differential() {
+        fixed_flex_differential();
         auto& text = weft::testing::thread_scene_text();
         std::size_t layouts{};
         std::size_t partial{};
@@ -1657,9 +1750,8 @@ namespace {
         return {};
     }
 
-    // An effect that reads the time draws the frame's time: a kept pass of a frame that holds one is never patched,
-    // though nothing of its tree changed.
-    void effect_refusal() {
+    // An effect outside a changed part takes the frame's time without listing the page again.
+    void effect_patch() {
         auto& text = weft::testing::thread_scene_text();
         weft::SceneNativeWork work;
         weft::ScenePreparer preparer(text, work, 4096);
@@ -1675,16 +1767,56 @@ namespace {
         glow.tag = "div";
         glow.box = {10, 10, 60, 40};
         glow.effect = std::make_shared<const weft::SceneEffect>(weft::SceneEffect{program, {}, {}});
+        frame.root.children.push_back(glow);
+        weft::SceneNode label;
+        label.identity = {3, 1, 1};
+        label.tag = "div";
+        label.box = {80, 10, 25, 40};
+        label.style[weft::PropertyId::BackgroundColor] = "#ff0000";
+        frame.root.children.push_back(std::move(label));
+        glow.identity = {4, 1, 1};
+        glow.box[0] = 110;
         frame.root.children.push_back(std::move(glow));
         frame.revision = 1;
         auto kept = preparer.prepare(frame, 1, 200, 100, std::nullopt, 0, {}, nullptr, true);
         require(kept && kept->keepable, "a kept pass with an effect");
         frame.time_ms = 16;
         frame.revision = 2;
-        require(!preparer.patch(*kept, frame, 0, nullptr) &&
-                    work.patch_refusals.contains("another root, size or effects"),
-                "a pass with an effect that reads the time is prepared anew");
-        std::cout << "PASS incremental effects: a pass with an effect is not patched" << '\n';
+        const auto check = [&] {
+            const auto fresh = preparer.prepare(frame, 1, 200, 100, std::nullopt, 1, {}, nullptr, true);
+            require(fresh && pass_difference(*kept, *fresh).empty(), "effect records match a fresh pass");
+            const auto& effects = preparer.listed(0)->list.effects;
+            require(effects.size() == 2 && effects[0].time == float(frame.time_ms / 1000) &&
+                        effects[1].time == effects[0].time,
+                    "the retained list has the same effect times");
+        };
+        const auto tick = preparer.patch(*kept, frame, 0, nullptr);
+        require(tick && tick->records == std::vector<std::array<std::uint32_t, 2>>{{0, 1}, {2, 3}} &&
+                    tick->clips.empty(),
+                "upload just the two effect records");
+        check();
+        frame.root.children.edit(1).style[weft::PropertyId::BackgroundColor] = "#00ff00";
+        frame.time_ms = 32;
+        frame.revision = 3;
+        const auto mixed = preparer.patch(*kept, frame, 0, nullptr);
+        require(mixed && mixed->records.size() == 3, "a sibling repaints with the effects");
+        check();
+        const auto before = frame;
+        frame.root.children.edit(2).box[0] += 10;
+        frame.time_ms = 48;
+        frame.revision = 4;
+        require(!preparer.patch(*kept, frame, 0, nullptr), "an effect itself moved, rebuild the pass");
+        frame = before;
+        check();
+        frame.root.children.edit(0).style[weft::PropertyId::Filter] = "blur(1px)";
+        const auto nested = preparer.prepare(frame, 1, 200, 100, std::nullopt, 2, {}, nullptr, true);
+        require(nested && !nested->keepable && !preparer.listed(2) &&
+                    std::any_of(nested->filters.begin(), nested->filters.end(),
+                                [](const auto& filter) {
+                                    return filter && !filter->content->effects.empty();
+                                }),
+                "a filtered effect needs its image redrawn each frame");
+        std::cout << "PASS incremental effects: time and sibling changes, atomic refusal for a moved effect" << '\n';
     }
 
     // The kept pass of a view patched frame by frame (ScenePreparer::patch) against a pass prepared anew for each
@@ -1900,7 +2032,7 @@ int main(int argc, char** argv) {
         const std::pair<const char*, void (*)()> sections[]{
             {"cascade", cascade_differential}, {"scene", scene_differential}, {"particles", particles_differential},
             {"inline", inline_differential},   {"kept", kept_contexts},       {"layout", layout_differential},
-            {"effects", effect_refusal},       {"pass", pass_differential},   {"warp", warp_differential},
+            {"effects", effect_patch},         {"pass", pass_differential},   {"warp", warp_differential},
             {"cull", cull_differential},       {"hidden", hidden_animation}};
         for (const auto& [name, section] : sections) {
             if (argc < 2 || std::string_view(argv[1]) == name) {

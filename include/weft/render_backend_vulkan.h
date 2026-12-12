@@ -48,7 +48,8 @@ typedef struct weft_render_vulkan_pass {
  * properties, so the host vouches for them: a 2D view of one mip level and layer of a single-sample image of the
  * description's width x height with sampled usage, in the format of the description's linear format
  * (WEFT_RENDER_TARGET_LINEAR_RGBA8: VK_FORMAT_R8G8B8A8_UNORM, LINEAR_RGBA16F: VK_FORMAT_R16G16B16A16_SFLOAT,
- * LINEAR_RGBA32F: VK_FORMAT_R32G32B32A32_SFLOAT where the device filters it linearly), holding linear premultiplied
+ * LINEAR_RGBA32F: VK_FORMAT_R32G32B32A32_SFLOAT where the device filters it linearly, and BC1/BC3/BC7 or ASTC
+ * 4x4/6x6/8x8 linear/sRGB block-compressed formats where supported and linearly filtered), holding linear premultiplied
  * RGBA. One import per view at a time. The commands that write the image are submitted on the backend device's
  * queue before every frame that samples it and leave the image in VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, their
  * writes made visible to VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT reads (VK_ACCESS_SHADER_READ_BIT); the frame's

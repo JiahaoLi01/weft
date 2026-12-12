@@ -31,7 +31,8 @@ namespace weft::render::d3d12 {
     Device::~Device() = default;
 
     Image Device::image(DXGI_FORMAT format, std::uint32_t width, std::uint32_t height, bool target,
-                        D3D12_RESOURCE_STATES state) {
+                        D3D12_RESOURCE_STATES state, std::uint32_t levels) {
+        const auto mip_levels = std::max<std::uint32_t>(1, levels);
         D3D12_HEAP_PROPERTIES heap{};
         heap.Type = D3D12_HEAP_TYPE_DEFAULT;
         D3D12_RESOURCE_DESC desc{};
@@ -39,7 +40,7 @@ namespace weft::render::d3d12 {
         desc.Width = width;
         desc.Height = height;
         desc.DepthOrArraySize = 1;
-        desc.MipLevels = 1;
+        desc.MipLevels = UINT16(mip_levels);
         desc.Format = format;
         desc.SampleDesc.Count = 1;
         desc.Layout = D3D12_TEXTURE_LAYOUT_UNKNOWN;
@@ -48,6 +49,7 @@ namespace weft::render::d3d12 {
         out.format = format;
         out.width = width;
         out.height = height;
+        out.levels = mip_levels;
         out.state = state;
         D3D12_CLEAR_VALUE clear{};
         clear.Format = format;

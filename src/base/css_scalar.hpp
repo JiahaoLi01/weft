@@ -22,12 +22,16 @@ namespace weft::css {
     // CSS Syntax whitespace, which also includes form feed (style sheets, canvas colors).
     inline constexpr std::string_view syntax_whitespace = " \t\r\n\f";
 
-    inline std::string trim(std::string_view text, std::string_view whitespace = value_whitespace) {
+    inline std::string_view trim_view(std::string_view text, std::string_view whitespace = value_whitespace) {
         const auto first = text.find_first_not_of(whitespace);
         if (first == std::string_view::npos) {
             return {};
         }
-        return std::string(text.substr(first, text.find_last_not_of(whitespace) - first + 1));
+        return text.substr(first, text.find_last_not_of(whitespace) - first + 1);
+    }
+
+    inline std::string trim(std::string_view text, std::string_view whitespace = value_whitespace) {
+        return std::string(trim_view(text, whitespace));
     }
 
     // Declared value of a property in a string-keyed style map, or fallback when the property is absent.

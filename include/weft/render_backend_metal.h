@@ -45,7 +45,8 @@ typedef struct weft_render_metal_pass {
  * and at least the description's mip levels, of the description's width x height, with MTLTextureUsageShaderRead, its
  * pixel format the description's (WEFT_RENDER_TARGET_LINEAR_RGBA8: MTLPixelFormatRGBA8Unorm, SRGB_RGBA8:
  * MTLPixelFormatRGBA8Unorm_sRGB, LINEAR_BGRA8: MTLPixelFormatBGRA8Unorm, SRGB_BGRA8: MTLPixelFormatBGRA8Unorm_sRGB,
- * LINEAR_RGBA16F: MTLPixelFormatRGBA16Float, LINEAR_RGBA32F: MTLPixelFormatRGBA32Float where the device filters it),
+ * LINEAR_RGBA16F: MTLPixelFormatRGBA16Float, LINEAR_RGBA32F: MTLPixelFormatRGBA32Float where the device filters it,
+ * and BC1/BC3/BC7 (macOS) or ASTC 4x4/6x6/8x8 (Apple GPUs) linear/sRGB block-compressed formats where supported),
  * holding linear premultiplied RGBA (after an sRGB format's decode). The host's writes come before the command buffers
  * of every frame that samples it, as for the target; those commands only read it. One import per texture at a time. */
 typedef struct weft_render_metal_texture {

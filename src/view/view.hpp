@@ -49,6 +49,7 @@ namespace weft {
         // it; and a gamepad's D-pad and left stick, A and B are the arrow keys, Enter and Escape while the View has the
         // host's focus.
         bool spatial_navigation{};
+        bool frame_hit_test{};
     };
 
     // A frame a View published: its scene (never changed again), the View's size in CSS px and its device scale, the
@@ -64,6 +65,9 @@ namespace weft {
         // The runtime's fonts, whatever the page's: one runtime's frames carry the same, which a renderer checks.
         std::shared_ptr<const FontCatalog> runtime_fonts;
         std::shared_ptr<SceneAnchorChannel> anchors;
+        // Optional, fixed at publication, unlike the anchors a renderer takes late.
+        std::shared_ptr<const SceneGeometry::HitMap> hits;
+        bool inspect{};
     };
 
     // What other threads reach of a View; it outlives the View while they hold it. Thread-safe.
@@ -196,6 +200,9 @@ namespace weft {
         NodeIdentity element;
         std::string cursor = "auto";
     };
+
+    // Reads only the immutable hit areas and scene, after the owner built both.
+    ViewHit frame_hit(const ViewFrame& frame, float x, float y);
 
     // Something that went wrong in the page: an exception thrown by its scripts (Script), by an engine handler
     // (Handler) or by an animation frame callback (Frame), or a scene the page's styles cannot make (Scene); or what the

@@ -249,11 +249,21 @@ int main(int argc, char** argv) {
         reject([&] {
             vm.eval("document.getElementById('viewport').clientWidth");
         });
+        vm.install_layout_host([&](const auto&) {
+            ElementGeometry g;
+            g.identity = viewport;
+            return std::vector{g, g};
+        });
+        reject([&] {
+            vm.eval("document.getElementById('viewport').clientWidth");
+        });
         vm.install_layout_host([&](const auto& d) {
             return layout_document(find(d, "gallery"), css, weft::constants::default_view_width,
                                    weft::constants::default_view_height, fonts)
                 .elements;
         });
+        require(vm.eval("document.getElementById('viewport').clientWidth > 0") == "true",
+                "a rejected read does not leave a stale geometry index");
         bool wrong_thread{};
         std::thread t([&] {
             try {

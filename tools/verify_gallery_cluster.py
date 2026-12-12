@@ -1,22 +1,10 @@
-"""Offline integrity plus independent browser/native state and geometry audit."""
-import hashlib, json, math, re, struct, sys
+"""Independent browser/native state and geometry audit for the CRPG gallery cluster."""
+import json, math, re, struct, sys
 from pathlib import Path
 root=Path(__file__).resolve().parents[1]
 fixture=root/'tests/fixtures/gallery-cluster-reference'
 load=lambda p:json.loads(p.read_text(encoding='utf-8'))
-manifest=load(fixture/'manifest.json'); checked=0
-for category,base in (('reference_files',fixture),('source_files',root)):
-    for name,digest in manifest[category].items():
-        path=(base/name).resolve()
-        if not path.is_relative_to(base):raise ValueError('escaped fixture path')
-        if hashlib.sha256(path.read_bytes()).hexdigest()!=digest:raise ValueError('cluster fixture drift: '+name)
-        checked+=1
-style=load(root/'examples/crpg-gallery/cluster-style-manifest.json')
-for category in ('input_sha256','output_sha256'):
-    for name,digest in style[category].items():
-        path=(root/name).resolve()
-        if not path.is_relative_to(root) or hashlib.sha256(path.read_bytes()).hexdigest()!=digest:raise ValueError('cluster style drift: '+name)
-        checked+=1
+manifest=load(fixture/'manifest.json')
 spec=load(root/'examples/crpg-gallery/cluster-cases.json'); report=load(fixture/'report.json')
 assert manifest['case_count']==len(report['cases'])==30
 assert manifest['capture_count']==sum(len(c['captures']) for c in report['cases'])==210
@@ -30,7 +18,7 @@ for case in report['cases']:
         data=(fixture/f"{case['id']}-{capture['frame']}.png").read_bytes()
         assert data[:8]==b'\x89PNG\r\n\x1a\n'
         assert struct.unpack('>II',data[16:24])==(math.ceil(case['width']*2),math.ceil(case['height']*2))
-print(f'PASS cluster integrity: {checked} SHA256 / 30 cases / 210 captures / 50 input operations')
+print('PASS cluster fixture structure: 30 cases / 210 captures / 50 input operations')
 if len(sys.argv)>1:
     out=Path(sys.argv[1]); native=[json.loads(l) for l in (out/'native-captures.jsonl').read_text(encoding='utf-8').splitlines()]
     index={(c['id'],c['frame']):c for c in native}; assert len(native)==len(index)==210

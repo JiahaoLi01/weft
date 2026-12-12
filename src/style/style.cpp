@@ -3635,6 +3635,8 @@ namespace weft {
 
     struct StyleEnvironment {
         Variables variables;
+        CustomProperties serialized;
+        std::size_t token_work{};
     };
 
     namespace {
@@ -3876,7 +3878,6 @@ namespace weft {
 
             struct Memo {
                 ComputedStyle own;
-                Variables variables;
                 std::size_t token_work{};
                 std::size_t output_bytes{};
                 std::size_t payload_bytes{};
@@ -3908,6 +3909,10 @@ namespace weft {
             std::set<std::string> memo_attributes{"id", "class", "width", "height"};
             std::vector<dom::Compound> state_parts;
             std::string selector_path;
+            // Adjacent memo lookups usually read one immutable environment. Keep just the last token
+            // encoding for this cascade, with its owner so its address cannot be reused.
+            std::shared_ptr<const StyleEnvironment> key_environment;
+            std::string key_variables;
             std::vector<std::size_t> selector_lengths;
 
             // The inline style an element was last restyled to (restyle_inline), and its declarations that win among
@@ -4035,17 +4040,41 @@ namespace weft {
                 return it == forgiving->registered->end() ? nullptr : &it->second;
             }
 
-            // The custom properties a child inherits from variables: all but the registered ones that do not inherit.
-            Variables inheritable(const Variables& variables) const {
-                if (!forgiving || !forgiving->registered || forgiving->registered->empty()) {
-                    return variables;
+            static CustomProperties serialized(const Variables& variables) {
+                if (variables.empty()) {
+                    return {};
                 }
-                Variables out = variables;
-                for (auto it = out.begin(); it != out.end();) {
-                    const auto* r = registered(it->first);
-                    it = r && !r->inherits ? out.erase(it) : std::next(it);
+                auto values = std::make_shared<CustomProperties::Map>();
+                for (const auto& [k, t] : variables) {
+                    values->emplace_hint(values->end(), k, t ? std::optional(serialize(*t)) : std::nullopt);
                 }
-                return out;
+                return CustomProperties(std::move(values));
+            }
+
+            // The custom properties a child inherits: all but the registered ones that do not inherit. Keep the
+            // element's own serialized table intact for its effects and particles.
+            void set_environment(ComputedStyle& out, Variables variables, const ComputedStyle* parent) const {
+                out.custom_properties = serialized(variables);
+                const auto count = variables.size();
+                if (forgiving && forgiving->registered && !forgiving->registered->empty()) {
+                    std::erase_if(variables, [&](const auto& entry) {
+                        const auto* r = registered(entry.first);
+                        return r && !r->inherits;
+                    });
+                }
+                if (parent && parent->environment->variables == variables) {
+                    out.environment = parent->environment;
+                    return;
+                }
+                auto table = count == variables.size() ? out.custom_properties : serialized(variables);
+                std::size_t token_work{};
+                for (const auto& [name, value] : variables) {
+                    if (value) {
+                        token_work += token_count(*value);
+                    }
+                }
+                out.environment = std::make_shared<const StyleEnvironment>(
+                    StyleEnvironment{std::move(variables), std::move(table), token_work});
             }
 
             // Whether n, on the path, is the document's root element (:root).
@@ -4127,8 +4156,7 @@ namespace weft {
                 return selector_path;
             }
 
-            std::string memo_key(const ComputedStyle* parent, const Variables& inherited,
-                                 const std::string& selectors) {
+            std::string memo_key(const ComputedStyle* parent, const std::string& selectors) {
                 std::string key = selectors;
                 auto add = [&](std::string_view value) {
                     append_length(key, value.size());
@@ -4170,6 +4198,14 @@ namespace weft {
                     }
                 }
                 key += '|';
+                if (!parent || parent->environment->variables.empty()) {
+                    return key;
+                }
+                if (key_environment == parent->environment) {
+                    key += key_variables;
+                    return key;
+                }
+                const auto start = key.size();
                 auto tokens = [&](auto&& self, const Tokens& values) -> void {
                     key += '[';
                     for (const auto& t : values) {
@@ -4179,13 +4215,15 @@ namespace weft {
                     }
                     key += ']';
                 };
-                for (const auto& [k, v] : inherited) {
+                for (const auto& [k, v] : parent->environment->variables) {
                     add(k);
                     key += v ? '1' : '0';
                     if (v) {
                         tokens(tokens, *v);
                     }
                 }
+                key_variables.assign(key, start, std::string::npos);
+                key_environment = parent->environment;
                 return key;
             }
 
@@ -4537,8 +4575,8 @@ namespace weft {
             // children were last computed from, a child whose subtree revision did not move keeps its values without a
             // visit unless `dirty` (dom's values changed) or `selectors` (what selectors read of dom or an ancestor
             // changed): its bounds are charged as recorded.
-            void children_into(const DomSnapshot& dom, ComputedStyle& out, const Variables& variables,
-                               const DomSnapshot* old = nullptr, bool dirty = true, bool selectors = true) {
+            void children_into(const DomSnapshot& dom, ComputedStyle& out, const DomSnapshot* old = nullptr,
+                               bool dirty = true, bool selectors = true) {
                 auto previous = std::move(out.children);
                 out.children.clear();
                 out.children.reserve(previous.capacity());
@@ -4605,7 +4643,7 @@ namespace weft {
                             keep(kept);
                             continue;
                         }
-                        compute_into(child, kept, &out, variables, old_child, dirty, child_selectors);
+                        compute_into(child, kept, &out, old_child, dirty, child_selectors);
                     }
                 }
                 if (out.children.size() != before.size() ||
@@ -4635,17 +4673,13 @@ namespace weft {
                 }
             }
 
-            // Makes node's environment the custom properties its children inherit (the parent's own when they are
-            // the same); whether they changed.
-            static bool inherit(ComputedStyle& node, const Variables& variables, const ComputedStyle* parent) {
-                if (node.environment && node.environment->variables == variables) {
+            // Whether the token values the children inherit changed. Equal text alone is insufficient.
+            static bool inherit(ComputedStyle& node, const std::shared_ptr<const StyleEnvironment>& environment) {
+                if (node.environment == environment ||
+                    (node.environment && node.environment->variables == environment->variables)) {
                     return false;
                 }
-                if (parent && parent->environment && parent->environment->variables == variables) {
-                    node.environment = parent->environment;
-                } else {
-                    node.environment = std::make_shared<const StyleEnvironment>(StyleEnvironment{variables});
-                }
+                node.environment = environment;
                 return true;
             }
 
@@ -4665,12 +4699,12 @@ namespace weft {
             }
 
             // The ::before and ::after of the element atop path (CSS Pseudo-Elements 4 §2): each a child of the element
-            // computed from the rules whose subject is that pseudo-element of it (it inherits from the element and the
-            // custom properties its children inherit, variables), when a rule that declares content gives it; a box
+            // computed from the rules whose subject is that pseudo-element (it inherits from the element like any
+            // other child), when a rule that declares content gives it; a box
             // only when its content computes to other than normal and none. Each starts from the previous one of its
             // kind, so what did not change keeps its stamp; another list of boxes is a change of the element's
             // children.
-            void generate(const DomSnapshot& dom, ComputedStyle& destination, const Variables& variables) {
+            void generate(const DomSnapshot& dom, ComputedStyle& destination) {
                 auto previous = std::move(destination.generated);
                 destination.generated.clear();
                 std::vector<NodeIdentity> before;
@@ -4706,7 +4740,7 @@ namespace weft {
                             break;
                         }
                     }
-                    compute_into(stand_in, style, &destination, variables);
+                    compute_into(stand_in, style, &destination);
                     const auto* content = style.values.find(PropertyId::Content);
                     const auto text = content ? trim(content->text()) : std::string("normal");
                     if (text == "normal" || text == "none") {
@@ -4733,7 +4767,7 @@ namespace weft {
                                 break;
                             }
                         }
-                        compute_into(stand_in, style, &destination, variables);
+                        compute_into(stand_in, style, &destination);
                         destination.generated.push_back(std::move(style));
                     }
                 }
@@ -4746,9 +4780,9 @@ namespace weft {
                 }
             }
 
-            ComputedStyle compute(const DomSnapshot& dom, const ComputedStyle* parent, const Variables& inherited) {
+            ComputedStyle compute(const DomSnapshot& dom) {
                 ComputedStyle out;
-                compute_into(dom, out, parent, inherited);
+                compute_into(dom, out, nullptr);
                 return out;
             }
 
@@ -4757,8 +4791,7 @@ namespace weft {
             // (what selectors read of an ancestor changed) or its own input changed, and its children follow
             // (children_into).
             void compute_into(const DomSnapshot& dom, ComputedStyle& destination, const ComputedStyle* parent,
-                              const Variables& inherited, const DomSnapshot* old = nullptr, bool dirty = true,
-                              bool selectors_dirty = true) {
+                              const DomSnapshot* old = nullptr, bool dirty = true, bool selectors_dirty = true) {
                 const auto nodes_before = nodes;
                 if (path.size() >= constants::max_document_depth || ++nodes > constants::max_document_nodes) {
                     fail("node/depth bound");
@@ -4781,11 +4814,10 @@ namespace weft {
                     if (bytes > constants::style::max_computed_output_bytes) {
                         fail("computed output byte bound");
                     }
-                    const auto environment = destination.environment;
                     for (const auto& g : destination.generated) {
                         keep(g);
                     }
-                    children_into(dom, destination, environment->variables, old, false, false);
+                    children_into(dom, destination, old, false, false);
                     close(destination, nodes_before, work_before, bytes_before);
                     return;
                 }
@@ -4795,21 +4827,18 @@ namespace weft {
                     if (const auto restyled = restyle_inline(dom, *old, destination, selectors, root)) {
                         destination.own_work = work - work_before;
                         destination.own_bytes = bytes - bytes_before;
-                        const auto environment = destination.environment;
-                        generate(dom, destination, environment->variables);
-                        children_into(dom, destination, environment->variables, old,
-                                      *restyled && children_read_all(dom), false);
+                        generate(dom, destination);
+                        children_into(dom, destination, old, *restyled && children_read_all(dom), false);
                         close(destination, nodes_before, work_before, bytes_before);
                         return;
                     }
                 }
                 // What the children's selectors read of dom changed, so may what they match.
                 const bool child_selectors = selectors_dirty || !old || !same_selector_input(dom, *old, root);
-                auto key = memoize ? memo_key(parent, inherited, selectors) : std::string{};
+                auto key = memoize ? memo_key(parent, selectors) : std::string{};
                 if (memoize) {
                     if (auto it = memo_state->entries.find(key); it != memo_state->entries.end()) {
                         touch(memo_state->entry_uses, it, memo_state->clock);
-                        const auto variables = it->second.variables;
                         const auto token_work = it->second.token_work;
                         const auto output_bytes = it->second.output_bytes;
                         charge(token_work);
@@ -4821,9 +4850,9 @@ namespace weft {
                         const bool changed = own_into(destination, it->second.own, dom.identity);
                         destination.own_work = token_work;
                         destination.own_bytes = output_bytes;
-                        const bool inherited_changed = inherit(destination, variables, parent);
-                        generate(dom, destination, variables);
-                        children_into(dom, destination, variables, old, (changed && reaches) || inherited_changed,
+                        const bool inherited_changed = inherit(destination, it->second.own.environment);
+                        generate(dom, destination);
+                        children_into(dom, destination, old, (changed && reaches) || inherited_changed,
                                       child_selectors);
                         close(destination, nodes_before, work_before, bytes_before);
                         return;
@@ -4970,17 +4999,21 @@ namespace weft {
                         apply(d, {d.important ? 1u : 0u, 1, 1, 0, 0, 0, 0, 0});
                     }
                 }
-                // Charge inherited token copies before allocating a child environment.
+                // Charge the same inherited token work even when the element can share its parent's environment.
                 // Input dimensions alone do not bound nested/exponential token copying.
-                for (const auto& [k, t] : inherited) {
-                    if (t) {
-                        charge(token_count(*t));
-                    }
+                static const Variables empty;
+                const auto& inherited = parent ? parent->environment->variables : empty;
+                if (parent) {
+                    charge(parent->environment->token_work);
                 }
-                Variables variables = inheritable(inherited);
+                std::optional<Variables> own_variables;
                 std::map<std::string, Tokens> local;
                 for (const auto& [k, d] : winning) {
                     if (custom(k)) {
+                        if (!own_variables) {
+                            own_variables.emplace(inherited);
+                        }
+                        auto& variables = *own_variables;
                         const auto word = keyword(d.tokens);
                         const auto* r = registered(k);
                         if (word == "revert" || word == "revert-layer") {
@@ -5001,14 +5034,12 @@ namespace weft {
                 const auto custom_bound =
                     std::size_t(profile.forgiving ? constants::style::max_forgiving_custom_properties
                                                   : constants::style::max_custom_properties);
-                std::set<std::string> variable_names;
-                for (const auto& [k, t] : variables) {
-                    variable_names.insert(k);
-                }
+                const auto& variables = own_variables ? *own_variables : inherited;
+                auto count = variables.size();
                 for (const auto& [k, t] : local) {
-                    variable_names.insert(k);
+                    count += !variables.contains(k);
                 }
-                if (variable_names.size() > custom_bound) {
+                if (count > custom_bound) {
                     fail("custom property count bound");
                 }
                 // Current CSS Values substitution contexts: selected fallbacks only.
@@ -5036,7 +5067,7 @@ namespace weft {
                         } else if (word == "revert" || word == "revert-layer") {
                             fail("computed cascade rollback outside profile");
                         }
-                        variables[k] = cycle.contains(k) ? std::nullopt : std::move(result);
+                        (*own_variables)[k] = cycle.contains(k) ? std::nullopt : std::move(result);
                         done.insert(k);
                     }
                     if (const auto it = variables.find(k); it != variables.end()) {
@@ -5059,9 +5090,6 @@ namespace weft {
                     if (!custom(k)) {
                         out.specified_properties.push_back(k);
                     }
-                }
-                for (const auto& [k, t] : variables) {
-                    out.custom_properties[k] = t ? std::optional(serialize(*t)) : std::nullopt;
                 }
                 if (parent) {
                     for (const auto& [id, value] : parent->values) {
@@ -5262,20 +5290,22 @@ namespace weft {
                 for (const auto& [id, v] : out.values) {
                     bytes += property_name(id).size() + v.text().size();
                 }
+                if (!own_variables && parent) {
+                    out.environment = parent->environment;
+                    out.custom_properties = out.environment->serialized;
+                } else {
+                    set_environment(out, own_variables ? std::move(*own_variables) : Variables{}, parent);
+                }
+                const auto before_variables = bytes;
                 for (const auto& [k, v] : out.custom_properties) {
                     bytes += k.size() + (v ? v->size() : 0);
                 }
                 if (bytes > constants::style::max_computed_output_bytes) {
                     fail("computed output byte bound");
                 }
-                // What the children inherit: all but the registered properties that do not inherit.
-                const Variables child_variables = inheritable(variables);
                 if (memoize) {
                     const auto output_bytes = bytes - bytes_before;
-                    std::size_t variable_bytes{};
-                    for (const auto& [k, v] : variables) {
-                        variable_bytes += k.size() + (v ? serialize(*v).size() : 0);
-                    }
+                    const auto variable_bytes = bytes - before_variables;
                     const auto payload = key.size() + output_bytes + variable_bytes;
                     if (payload <= constants::style::memo_max_bytes) {
                         while (!memo_state->entries.empty() &&
@@ -5287,8 +5317,7 @@ namespace weft {
                             memo_state->entries.erase(victim);
                         }
                         const auto [entry, added] = memo_state->entries.emplace(
-                            std::move(key),
-                            Memo{out, child_variables, work - work_before, output_bytes, payload, ++memo_state->clock});
+                            std::move(key), Memo{out, work - work_before, output_bytes, payload, ++memo_state->clock});
                         if (added) {
                             memo_state->entry_uses.emplace(entry->second.used, entry);
                         }
@@ -5299,10 +5328,9 @@ namespace weft {
                 const bool changed = own_into(destination, out, dom.identity);
                 destination.own_work = work - work_before;
                 destination.own_bytes = bytes - bytes_before;
-                const bool inherited_changed = inherit(destination, child_variables, parent);
-                generate(dom, destination, child_variables);
-                children_into(dom, destination, child_variables, old, (changed && reaches) || inherited_changed,
-                              child_selectors);
+                const bool inherited_changed = inherit(destination, out.environment);
+                generate(dom, destination);
+                children_into(dom, destination, old, (changed && reaches) || inherited_changed, child_selectors);
                 close(destination, nodes_before, work_before, bytes_before);
             }
 
@@ -5387,7 +5415,7 @@ namespace weft {
                                        viewport_height};
         Engine engine{profile, index,   compiled.ua, compiled.author,
                       false,   nullptr, nullptr,     profile.forgiving ? &context : nullptr};
-        return engine.compute(root, nullptr, {});
+        return engine.compute(root);
     }
 
     struct StyleMemo::Impl {
@@ -5654,7 +5682,7 @@ namespace weft {
     ComputedStyle CompiledStyle::compute(const DomSnapshot& dom) const {
         Engine engine{impl_->profile, impl_->index, impl_->ua, impl_->author,
                       true,           nullptr,      nullptr,   impl_->profile.forgiving ? &impl_->context : nullptr};
-        return engine.compute(dom, nullptr, {});
+        return engine.compute(dom);
     }
 
     ComputedStyle CompiledStyle::compute(const DomSnapshot& dom, StyleMemo& memo) const {
@@ -5666,7 +5694,7 @@ namespace weft {
         }
         Engine engine{impl_->profile, impl_->index,  impl_->ua, impl_->author,
                       true,           &cache.values, nullptr,   impl_->profile.forgiving ? &impl_->context : nullptr};
-        return engine.compute(dom, nullptr, {});
+        return engine.compute(dom);
     }
 
     void CompiledStyle::update(const DomSnapshot& dom, ComputedStyle& output, StyleMemo& memo,
@@ -5682,7 +5710,7 @@ namespace weft {
         }
         Engine engine{impl_->profile, impl_->index,  impl_->ua, impl_->author,
                       true,           &cache.values, changed,   impl_->profile.forgiving ? &impl_->context : nullptr};
-        engine.compute_into(dom, output, nullptr, {});
+        engine.compute_into(dom, output, nullptr);
     }
 
     void CompiledStyle::update(const DomSnapshot& dom, const DomSnapshot* previous, ComputedStyle& output,
@@ -5700,8 +5728,8 @@ namespace weft {
                       true,           &cache.values, changed,   impl_->profile.forgiving ? &impl_->context : nullptr};
         engine.stamp = stamp;
         // The root's context is the document's: it changes only with the root itself.
-        engine.compute_into(dom, output, nullptr, {},
-                            previous && previous->identity == dom.identity ? previous : nullptr, false, false);
+        engine.compute_into(dom, output, nullptr, previous && previous->identity == dom.identity ? previous : nullptr,
+                            false, false);
     }
 
     bool CompiledStyle::refresh_input(const DomSnapshot& dom, StyleInput& input) const {

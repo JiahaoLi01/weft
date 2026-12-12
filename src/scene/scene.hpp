@@ -762,6 +762,9 @@ namespace weft {
             double layout_ms{};
             bool geometry_changed{};
             bool paint_changed{};
+            // The retained tree itself changed. An effect can draw differently at a new time with the very same
+            // tree. Conversely a pointer-events change replaces a node even when it keeps all its geometry.
+            bool tree_changed{};
         };
 
         Work work() const;

@@ -278,6 +278,14 @@ namespace weft::render::vulkan {
         d->api_version = properties.apiVersion;
         d->driver_version = properties.driverVersion;
         d->discrete = properties.deviceType == VK_PHYSICAL_DEVICE_TYPE_DISCRETE_GPU;
+        d->optimal_copy_offset_alignment = std::max<VkDeviceSize>(1, properties.limits.optimalBufferCopyOffsetAlignment);
+        VkPhysicalDeviceFeatures supported_features{};
+        d->vki.vkGetPhysicalDeviceFeatures(d->physical, &supported_features);
+        VkPhysicalDeviceFeatures enabled_features{};
+        enabled_features.textureCompressionBC = supported_features.textureCompressionBC;
+        enabled_features.textureCompressionASTC_LDR = supported_features.textureCompressionASTC_LDR;
+        d->bc_compression = enabled_features.textureCompressionBC != VK_FALSE;
+        d->astc_ldr_compression = enabled_features.textureCompressionASTC_LDR != VK_FALSE;
         d->vki.vkGetPhysicalDeviceMemoryProperties(d->physical, &d->memory);
         d->queue_family = *graphics_family(d->physical);
         const float priority = 1;
@@ -293,6 +301,7 @@ namespace weft::render::vulkan {
         device.pQueueCreateInfos = &queue;
         device.enabledExtensionCount = d->presents ? 1u : 0u;
         device.ppEnabledExtensionNames = &swapchain;
+        device.pEnabledFeatures = &enabled_features;
         check(d->vki.vkCreateDevice(d->physical, &device, nullptr, &d->device), "vkCreateDevice");
 
 #define WEFT_VULKAN_LOAD(name)                                                                                         \
@@ -332,6 +341,11 @@ namespace weft::render::vulkan {
         d->api_version = properties.apiVersion;
         d->driver_version = properties.driverVersion;
         d->discrete = properties.deviceType == VK_PHYSICAL_DEVICE_TYPE_DISCRETE_GPU;
+        d->optimal_copy_offset_alignment = std::max<VkDeviceSize>(1, properties.limits.optimalBufferCopyOffsetAlignment);
+        VkPhysicalDeviceFeatures supported_features{};
+        d->vki.vkGetPhysicalDeviceFeatures(d->physical, &supported_features);
+        d->bc_compression = supported_features.textureCompressionBC != VK_FALSE;
+        d->astc_ldr_compression = supported_features.textureCompressionASTC_LDR != VK_FALSE;
         d->vki.vkGetPhysicalDeviceMemoryProperties(d->physical, &d->memory);
 #define WEFT_VULKAN_LOAD(name)                                                                                         \
     d->vkd.name = reinterpret_cast<PFN_##name>(d->vki.vkGetDeviceProcAddr(d->device, #name));                          \
@@ -560,6 +574,13 @@ namespace weft::render::vulkan {
     }
 
     bool Device::filters(VkFormat format) const {
+        if (format >= VK_FORMAT_BC1_RGB_UNORM_BLOCK && format <= VK_FORMAT_BC7_SRGB_BLOCK && !bc_compression) {
+            return false;
+        }
+        if (format >= VK_FORMAT_ASTC_4x4_UNORM_BLOCK && format <= VK_FORMAT_ASTC_12x12_SRGB_BLOCK &&
+            !astc_ldr_compression) {
+            return false;
+        }
         VkFormatProperties properties{};
         vki.vkGetPhysicalDeviceFormatProperties(physical, format, &properties);
         constexpr VkFormatFeatureFlags needed =

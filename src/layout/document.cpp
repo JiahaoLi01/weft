@@ -613,7 +613,7 @@ namespace weft {
                     rounded.rounded = mask;
                     chain = areas.add_clip({}, std::move(rounded), chain);
                 }
-                areas.areas.push_back({target, {}, {HitShape::box(r.x, r.y, r.w, r.h)}, chain});
+                areas.add_area(target, {}, HitShape::box(r.x, r.y, r.w, r.h), chain);
             }
 
             void quad(PositionedPage& out, const Node& n, Rect r, Rect clip, const std::vector<RoundedClip>& masks,

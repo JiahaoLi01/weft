@@ -1,6 +1,7 @@
 #import "render/backends/metal/view_backend.hpp"
 
 #import "render/backends/metal/scene_internal.hpp"
+#import <TargetConditionals.h>
 
 #include "constants/render.hpp"
 #include "render/backends/metal/shaders.hpp"
@@ -44,6 +45,32 @@ namespace weft::render::metal {
                     return MTLPixelFormatRGBA16Float;
                 case WEFT_RENDER_TARGET_LINEAR_RGBA32F:
                     return MTLPixelFormatRGBA32Float;
+#if !TARGET_OS_IPHONE
+                case WEFT_RENDER_TARGET_LINEAR_BC1:
+                    return MTLPixelFormatBC1_RGBA;
+                case WEFT_RENDER_TARGET_SRGB_BC1:
+                    return MTLPixelFormatBC1_RGBA_sRGB;
+                case WEFT_RENDER_TARGET_LINEAR_BC3:
+                    return MTLPixelFormatBC3_RGBA;
+                case WEFT_RENDER_TARGET_SRGB_BC3:
+                    return MTLPixelFormatBC3_RGBA_sRGB;
+                case WEFT_RENDER_TARGET_LINEAR_BC7:
+                    return MTLPixelFormatBC7_RGBAUnorm;
+                case WEFT_RENDER_TARGET_SRGB_BC7:
+                    return MTLPixelFormatBC7_RGBAUnorm_sRGB;
+#endif
+                case WEFT_RENDER_TARGET_LINEAR_ASTC_4X4:
+                    return MTLPixelFormatASTC_4x4_LDR;
+                case WEFT_RENDER_TARGET_SRGB_ASTC_4X4:
+                    return MTLPixelFormatASTC_4x4_sRGB;
+                case WEFT_RENDER_TARGET_LINEAR_ASTC_6X6:
+                    return MTLPixelFormatASTC_6x6_LDR;
+                case WEFT_RENDER_TARGET_SRGB_ASTC_6X6:
+                    return MTLPixelFormatASTC_6x6_sRGB;
+                case WEFT_RENDER_TARGET_LINEAR_ASTC_8X8:
+                    return MTLPixelFormatASTC_8x8_LDR;
+                case WEFT_RENDER_TARGET_SRGB_ASTC_8X8:
+                    return MTLPixelFormatASTC_8x8_sRGB;
                 default:
                     break;
             }
@@ -112,13 +139,29 @@ namespace weft::render::metal {
     }
 
     weft_render_external_backend ViewBackend::external() {
-        // Apple GPUs sample and filter 8-bit RGBA and BGRA, linear or sRGB, and RGBA16F; RGBA32F where they say so.
+        // Apple GPUs sample and filter 8-bit RGBA and BGRA, linear or sRGB, and RGBA16F; RGBA32F, BC and ASTC where
+        // the device supports them.
         std::uint32_t formats = (1u << WEFT_RENDER_TARGET_LINEAR_RGBA8) | (1u << WEFT_RENDER_TARGET_SRGB_RGBA8) |
                                 (1u << WEFT_RENDER_TARGET_LINEAR_BGRA8) | (1u << WEFT_RENDER_TARGET_SRGB_BGRA8) |
                                 (1u << WEFT_RENDER_TARGET_LINEAR_RGBA16F);
         if ([device_ respondsToSelector:@selector(supports32BitFloatFiltering)] &&
             device_.supports32BitFloatFiltering) {
             formats |= 1u << WEFT_RENDER_TARGET_LINEAR_RGBA32F;
+        }
+#if !TARGET_OS_IPHONE
+        const bool bc = [device_ respondsToSelector:@selector(supportsBCTextureCompression)]
+                            ? device_.supportsBCTextureCompression
+                            : true;
+        if (bc) {
+            formats |= (1u << WEFT_RENDER_TARGET_LINEAR_BC1) | (1u << WEFT_RENDER_TARGET_SRGB_BC1) |
+                       (1u << WEFT_RENDER_TARGET_LINEAR_BC3) | (1u << WEFT_RENDER_TARGET_SRGB_BC3) |
+                       (1u << WEFT_RENDER_TARGET_LINEAR_BC7) | (1u << WEFT_RENDER_TARGET_SRGB_BC7);
+        }
+#endif
+        if ([device_ supportsFamily:MTLGPUFamilyApple2]) {
+            formats |= (1u << WEFT_RENDER_TARGET_LINEAR_ASTC_4X4) | (1u << WEFT_RENDER_TARGET_SRGB_ASTC_4X4) |
+                       (1u << WEFT_RENDER_TARGET_LINEAR_ASTC_6X6) | (1u << WEFT_RENDER_TARGET_SRGB_ASTC_6X6) |
+                       (1u << WEFT_RENDER_TARGET_LINEAR_ASTC_8X8) | (1u << WEFT_RENDER_TARGET_SRGB_ASTC_8X8);
         }
         return make_c_external_backend(
             *this, {formats, std::uint32_t(imports_.size()), constants::render::view_external_texture_bytes});

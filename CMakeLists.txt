@@ -11,6 +11,13 @@ set(CMAKE_RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
 option(WEFT_BUILD_TESTS "Build Weft behavior tests" ON)
 option(WEFT_BUILD_PROBES "Build architecture probes" ON)
 option(WEFT_BUILD_SAMPLES "Build host samples (Windows, where the engine host also needs the Vulkan backend; macOS and iOS with the Metal backend)" ON)
+# Offline build-time tools (weft-cook). Skipped automatically on mobile cross-builds; encoders never link into runtime.
+if(CMAKE_SYSTEM_NAME STREQUAL "iOS" OR CMAKE_SYSTEM_NAME STREQUAL "Android")
+    set(weft_tools_default OFF)
+else()
+    set(weft_tools_default ON)
+endif()
+option(WEFT_BUILD_TOOLS "Build offline tools (weft-cook)" ${weft_tools_default})
 # The two builds of the engine (docs/devtools.md): OFF is what a game ships, with no developer tools code at all; ON adds
 # them, off until asked for. The public headers and exports are the same in both.
 option(WEFT_DEVTOOLS "Build the developer tools into the engine" OFF)
@@ -54,6 +61,9 @@ if(WEFT_BUILD_TESTS)
 endif()
 
 add_subdirectory(src)
+if(WEFT_BUILD_TOOLS)
+    add_subdirectory(tools/weft_cook)
+endif()
 if(WEFT_BUILD_TESTS)
     add_subdirectory(tests)
 endif()

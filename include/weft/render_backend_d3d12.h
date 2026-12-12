@@ -42,7 +42,8 @@ typedef struct weft_render_d3d12_pass {
  * the typeless format of it (WEFT_RENDER_TARGET_LINEAR_RGBA8: DXGI_FORMAT_R8G8B8A8_UNORM, SRGB_RGBA8:
  * DXGI_FORMAT_R8G8B8A8_UNORM_SRGB, LINEAR_BGRA8: DXGI_FORMAT_B8G8R8A8_UNORM, SRGB_BGRA8:
  * DXGI_FORMAT_B8G8R8A8_UNORM_SRGB, LINEAR_RGBA16F: DXGI_FORMAT_R16G16B16A16_FLOAT, LINEAR_RGBA32F:
- * DXGI_FORMAT_R32G32B32A32_FLOAT where the device filters it), holding linear premultiplied RGBA (after an sRGB
+ * DXGI_FORMAT_R32G32B32A32_FLOAT where the device filters it, and BC1/BC3/BC7 linear/sRGB: DXGI_FORMAT_BC*_UNORM /
+ * _UNORM_SRGB), holding linear premultiplied RGBA (after an sRGB
  * view's decode). The adapter makes its own shader resource views of it. The host's writes are done and the texture
  * is in D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE (or a state that includes it) when the commands of every frame
  * that samples it execute; those commands only read it. One import per resource at a time. */

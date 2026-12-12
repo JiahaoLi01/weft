@@ -1,6 +1,7 @@
 #import "render/backends/metal/scene_renderer.hpp"
 
 #import "render/backends/metal/scene_internal.hpp"
+#import <TargetConditionals.h>
 
 #include "constants/common.hpp"
 #include "render/backends/metal/shaders.hpp"
@@ -39,7 +40,7 @@ namespace weft::render::metal {
         }
 
         // The pixel format an image of the preparer's format is sampled as: encoded premultiplied bytes as they are,
-        // data in r, sRGB decoded to linear light before filtering, linear floats.
+        // data in r, sRGB decoded to linear light before filtering, linear floats, or GPU block-compressed UNORM.
         MTLPixelFormat image_format(SceneImage::Format format) {
             switch (format) {
                 case SceneImage::Format::Bgra:
@@ -49,9 +50,25 @@ namespace weft::render::metal {
                 case SceneImage::Format::Srgb:
                     return MTLPixelFormatRGBA8Unorm_sRGB;
                 case SceneImage::Format::Linear:
+                    return MTLPixelFormatRGBA32Float;
+#if !TARGET_OS_IPHONE
+                case SceneImage::Format::Bc1:
+                    return MTLPixelFormatBC1_RGBA;
+                case SceneImage::Format::Bc3:
+                    return MTLPixelFormatBC3_RGBA;
+                case SceneImage::Format::Bc7:
+                    return MTLPixelFormatBC7_RGBAUnorm;
+#endif
+                case SceneImage::Format::Astc4x4:
+                    return MTLPixelFormatASTC_4x4_LDR;
+                case SceneImage::Format::Astc6x6:
+                    return MTLPixelFormatASTC_6x6_LDR;
+                case SceneImage::Format::Astc8x8:
+                    return MTLPixelFormatASTC_8x8_LDR;
+                default:
                     break;
             }
-            return MTLPixelFormatRGBA32Float;
+            return MTLPixelFormatInvalid;
         }
 
         // Premultiplied source-over, as the D3D11 and Vulkan renderers blend; or destination-over (under).
@@ -161,6 +178,14 @@ namespace weft::render::metal {
         std::memset(blank_buffer_.contents, 0, blank_buffer_.length);
         float_filtering_ = [device respondsToSelector:@selector(supports32BitFloatFiltering)] &&
                            device.supports32BitFloatFiltering;
+#if !TARGET_OS_IPHONE
+        bc_supported_ = [device respondsToSelector:@selector(supportsBCTextureCompression)]
+                            ? device.supportsBCTextureCompression
+                            : true;
+#else
+        bc_supported_ = false;
+#endif
+        astc_supported_ = [device supportsFamily:MTLGPUFamilyApple2];
     }
 
     SceneRenderer::~SceneRenderer() = default;
@@ -333,19 +358,24 @@ namespace weft::render::metal {
             return;
         }
         // An image on an atlas page goes into its region, inside its border; others into textures of their own, with
-        // their smaller levels. Rows are staged at a pitch of a multiple of the staging alignment.
+        // their smaller levels (uncompressed texels or compressed blocks). Rows are staged at a pitch of a multiple of
+        // the staging alignment.
         constexpr auto border = std::uint32_t(weft::constants::render::scene::atlas_border);
         constexpr auto alignment = std::size_t(limits::staging_alignment);
         struct Staged {
             std::vector<std::uint8_t> bordered;
             std::uint32_t width{};
             std::uint32_t height{};
+            std::uint32_t rows{};
+            std::size_t row_bytes{};
             std::size_t pitch{};
             std::size_t offset{};
-            // Each smaller level's size, pitch and offset.
+            // Each smaller level's size, row geometry, pitch and offset.
             struct Level {
                 std::uint32_t width{};
                 std::uint32_t height{};
+                std::uint32_t rows{};
+                std::size_t row_bytes{};
                 std::size_t pitch{};
                 std::size_t offset{};
             };
@@ -355,30 +385,34 @@ namespace weft::render::metal {
         std::size_t total{};
         for (std::size_t i = 0; i < pending.size(); ++i) {
             const auto& image = *pending[i];
-            const auto texel = scene_image_texel_bytes(image.format);
-            ensure(image.width && image.height &&
-                       image.pixels.size() == std::size_t(image.width) * image.height * texel,
+            const auto level0_bytes = scene_image_level_bytes(image.format, image.width, image.height);
+            ensure(image.width && image.height && level0_bytes && image.pixels.size() == level0_bytes,
                    "scene image size");
             auto& s = staged[i];
             s.width = image.width;
             s.height = image.height;
             if (image.atlas) {
+                ensure(!scene_image_is_compressed(image.format) && image.mips.empty(), "compressed or mipped atlas");
                 s.bordered = scene_atlas_pixels(image);
                 s.width += 2 * border;
                 s.height += 2 * border;
             }
-            s.pitch = align(std::size_t(s.width) * texel, alignment);
+            s.row_bytes = scene_image_row_bytes(image.format, s.width);
+            s.rows = scene_image_row_count(image.format, s.height);
+            s.pitch = align(s.row_bytes, alignment);
             s.offset = total;
-            total += align(s.pitch * s.height, alignment);
+            total += align(s.pitch * s.rows, alignment);
             auto level = Staged::Level{image.width, image.height};
             for (const auto& mip : image.mips) {
                 level.width = std::max<std::uint32_t>(1, level.width / 2);
                 level.height = std::max<std::uint32_t>(1, level.height / 2);
-                ensure(!image.atlas && mip.size() == std::size_t(level.width) * level.height * texel,
+                ensure(!image.atlas && mip.size() == scene_image_level_bytes(image.format, level.width, level.height),
                        "scene image level size");
-                level.pitch = align(std::size_t(level.width) * texel, alignment);
+                level.row_bytes = scene_image_row_bytes(image.format, level.width);
+                level.rows = scene_image_row_count(image.format, level.height);
+                level.pitch = align(level.row_bytes, alignment);
                 level.offset = total;
-                total += align(level.pitch * level.height, alignment);
+                total += align(level.pitch * level.rows, alignment);
                 s.levels.push_back(level);
             }
         }
@@ -390,10 +424,9 @@ namespace weft::render::metal {
             const auto& image = *pending[i];
             const auto& s = staged[i];
             const auto& pixels = image.atlas ? s.bordered : image.pixels;
-            const auto row = std::size_t(s.width) * scene_image_texel_bytes(image.format);
-            for (std::uint32_t y = 0; y < s.height; ++y) {
-                std::memcpy(static_cast<std::uint8_t*>(staging.mapped) + s.offset + y * s.pitch,
-                            pixels.data() + y * row, row);
+            for (std::uint32_t y = 0; y < s.rows; ++y) {
+                std::memcpy(static_cast<std::uint8_t*>(staging.mapped) + s.offset + std::size_t(y) * s.pitch,
+                            pixels.data() + std::size_t(y) * s.row_bytes, s.row_bytes);
             }
             id<MTLTexture> destination;
             MTLOrigin origin = MTLOriginMake(0, 0, 0);
@@ -402,9 +435,11 @@ namespace weft::render::metal {
                 origin = MTLOriginMake(image.atlas->x - border, image.atlas->y - border, 0);
                 textures_.emplace(image.id, Texture{pending[i], {}, slot_->recording});
             } else {
+                const MTLPixelFormat fmt = image_format(image.format);
+                ensure(fmt != MTLPixelFormatInvalid, "supported Metal scene image format");
                 Texture made{pending[i],
-                             {make_texture(device, image_format(image.format), image.width, image.height,
-                                           MTLTextureUsageShaderRead, std::uint32_t(1 + image.mips.size())),
+                             {make_texture(device, fmt, image.width, image.height, MTLTextureUsageShaderRead,
+                                           std::uint32_t(1 + image.mips.size())),
                               image.width, image.height},
                              slot_->recording};
                 destination = made.image.texture;
@@ -414,7 +449,7 @@ namespace weft::render::metal {
             [blit copyFromBuffer:staging.buffer
                        sourceOffset:s.offset
                   sourceBytesPerRow:s.pitch
-                sourceBytesPerImage:s.pitch * s.height
+                sourceBytesPerImage:s.pitch * s.rows
                          sourceSize:MTLSizeMake(s.width, s.height, 1)
                           toTexture:destination
                    destinationSlice:0
@@ -423,15 +458,15 @@ namespace weft::render::metal {
             for (std::size_t k = 0; k < s.levels.size(); ++k) {
                 const auto& level = s.levels[k];
                 const auto& mip = image.mips[k];
-                const auto bytes = std::size_t(level.width) * scene_image_texel_bytes(image.format);
-                for (std::uint32_t y = 0; y < level.height; ++y) {
-                    std::memcpy(static_cast<std::uint8_t*>(staging.mapped) + level.offset + y * level.pitch,
-                                mip.data() + y * bytes, bytes);
+                for (std::uint32_t y = 0; y < level.rows; ++y) {
+                    std::memcpy(static_cast<std::uint8_t*>(staging.mapped) + level.offset +
+                                    std::size_t(y) * level.pitch,
+                                mip.data() + std::size_t(y) * level.row_bytes, level.row_bytes);
                 }
                 [blit copyFromBuffer:staging.buffer
                            sourceOffset:level.offset
                       sourceBytesPerRow:level.pitch
-                    sourceBytesPerImage:level.pitch * level.height
+                    sourceBytesPerImage:level.pitch * level.rows
                              sourceSize:MTLSizeMake(level.width, level.height, 1)
                               toTexture:destination
                        destinationSlice:0

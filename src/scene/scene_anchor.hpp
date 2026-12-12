@@ -153,6 +153,8 @@ namespace weft {
     struct ScenePlacedAnchor {
         NodeIdentity element;
         SceneAnchor anchor;
+
+        friend bool operator==(const ScenePlacedAnchor&, const ScenePlacedAnchor&) = default;
     };
 
     // The anchors one consumer places a frame's anchored elements with: the table it took (none counts as empty) and

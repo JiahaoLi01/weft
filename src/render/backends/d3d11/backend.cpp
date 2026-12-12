@@ -81,7 +81,17 @@ namespace weft::render::d3d11 {
                             : d->format == WEFT_RENDER_TARGET_LINEAR_BGRA8   ? DXGI_FORMAT_B8G8R8A8_UNORM
                             : d->format == WEFT_RENDER_TARGET_SRGB_BGRA8     ? DXGI_FORMAT_B8G8R8A8_UNORM_SRGB
                             : d->format == WEFT_RENDER_TARGET_LINEAR_RGBA16F ? DXGI_FORMAT_R16G16B16A16_FLOAT
-                                                                             : DXGI_FORMAT_R32G32B32A32_FLOAT;
+                            : d->format == WEFT_RENDER_TARGET_LINEAR_RGBA32F ? DXGI_FORMAT_R32G32B32A32_FLOAT
+                            : d->format == WEFT_RENDER_TARGET_LINEAR_BC1     ? DXGI_FORMAT_BC1_UNORM
+                            : d->format == WEFT_RENDER_TARGET_SRGB_BC1       ? DXGI_FORMAT_BC1_UNORM_SRGB
+                            : d->format == WEFT_RENDER_TARGET_LINEAR_BC3     ? DXGI_FORMAT_BC3_UNORM
+                            : d->format == WEFT_RENDER_TARGET_SRGB_BC3       ? DXGI_FORMAT_BC3_UNORM_SRGB
+                            : d->format == WEFT_RENDER_TARGET_LINEAR_BC7     ? DXGI_FORMAT_BC7_UNORM
+                            : d->format == WEFT_RENDER_TARGET_SRGB_BC7       ? DXGI_FORMAT_BC7_UNORM_SRGB
+                                                                             : DXGI_FORMAT_UNKNOWN;
+        if (format == DXGI_FORMAT_UNKNOWN) {
+            return WEFT_RENDER_UNSUPPORTED_FEATURE;
+        }
         srv->GetResource(&resource);
         ComPtr<ID3D11Texture2D> texture;
         if (FAILED(resource.As(&texture))) {

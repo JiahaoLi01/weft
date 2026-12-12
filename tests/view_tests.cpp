@@ -258,8 +258,7 @@ namespace {
                 "enter, a wheel whose default is prevented, leave");
     }
 
-    // Hits between advances follow the page: the View keeps a hit map for the scene's revision and the anchors' serial
-    // alone, and asks the whole scene about a point off the View.
+    // Hits between advances follow the page's tree and anchors. A point off the View asks the whole scene.
     void hit_cache() {
         Fixture f;
         f.view.load(inline_page(R"JS(
@@ -282,6 +281,51 @@ namespace {
         f.view.script().eval("box.style.left = '-30px'; box.style.top = '0px'");
         require(f.view.hit(5, 5).cursor == "move" && f.view.hit(-10, 5).cursor == "move",
                 "a point off the View hits what lies there");
+
+        auto page = inline_page(R"JS(
+            globalThis.target = document.createElement('div');
+            target.className = 'box';
+            document.getElementById('root').appendChild(target);
+          )JS",
+                                ".box{position:absolute;left:0;top:0;width:40px;height:40px;cursor:move}"
+                                ".off{pointer-events:none}");
+        page.frame_hit_test = true;
+        f.view.load(page);
+        const auto first = f.view.shared()->frame();
+        require(weft::frame_hit(*first, 20, 20).cursor == "move", "the published box");
+        f.view.script().eval("target.className = 'box off'; target.getBoundingClientRect()");
+        f.view.advance(16);
+        const auto hidden = f.view.shared()->frame();
+        require(first->hits != hidden->hits && !weft::frame_hit(*hidden, 20, 20).element.generation &&
+                    weft::frame_hit(*first, 20, 20).cursor == "move",
+                "an intermediate scene read invalidates hits even when geometry stays put, preserving older frames");
+        f.view.script().eval("target.className = 'box'");
+        f.view.advance(32);
+        require(weft::frame_hit(*f.view.shared()->frame(), 20, 20).cursor == "move", "hit testing restored");
+
+        f.view.script().eval(
+            "target.setAttribute('data-anchor','7'); target.setAttribute('data-anchor-missing','stay')");
+        weft::SceneAnchor at{7, 100, 100};
+        f.view.shared()->write_anchors({&at, 1});
+        f.view.advance(48);
+        const auto anchored = f.view.shared()->frame();
+        f.view.shared()->write_anchors({&at, 1});
+        f.view.advance(64);
+        require(anchored == f.view.shared()->frame() && weft::frame_hit(*anchored, 100, 100).cursor == "move",
+                "an identical anchor write reuses the published frame");
+        require(f.view.script().eval("String(target.getBoundingClientRect().left)") == "80", "first anchor read");
+        at.x = 200;
+        f.view.shared()->write_anchors({&at, 1});
+        require(f.view.hit(200, 100).cursor == "move" &&
+                    f.view.script().eval("String(target.getBoundingClientRect().left)") == "180",
+                "an anchor taken between two reads at the same page time");
+        f.view.shared()->write_anchors({});
+        f.view.advance(80);
+        const auto stayed = f.view.shared()->frame();
+        require(weft::frame_hit(*stayed, 200, 100).cursor == "move" &&
+                    weft::frame_hit(*stayed, 100, 100).cursor != "move" &&
+                    weft::frame_hit(*anchored, 100, 100).cursor == "move",
+                "a missing anchor follows the last position without changing an older frame");
     }
 
     void diagnostics() {

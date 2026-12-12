@@ -223,6 +223,8 @@ typedef struct weft_script {
  * unless it takes the key itself. A gamepad's D-pad and left stick, its A and B buttons are the arrow keys, Enter and
  * Escape while the View has the host's focus (weft_view_gamepad). */
 #define WEFT_PAGE_SPATIAL_NAVIGATION 8u
+/* Build an immutable hit map on the owner when publishing a frame, for weft_view_frame_hit_test on other threads. */
+#define WEFT_PAGE_FRAME_HIT_TEST 16u
 
 /* A page: scripts evaluated in order after the platform modules (DOM host, animation frames, the scene platform,
  * weft.engine), the scene's stylesheet and keyframes, the selector of the scene's root ("#id" or a tag name; NULL
@@ -566,6 +568,9 @@ typedef struct weft_view_frame_info {
 weft_result weft_view_acquire_frame(weft_runtime* runtime, weft_view_handle view, weft_view_frame** out_frame);
 void weft_view_frame_release(weft_view_frame* frame);
 weft_result weft_view_frame_get_info(const weft_view_frame* frame, weft_view_frame_info* out_info);
+/* Hit the published scene in logical px with the anchors the owner saw at publication. No page flush or script.
+ * WEFT_UNAVAILABLE without WEFT_PAGE_FRAME_HIT_TEST. Points outside the View miss. */
+weft_result weft_view_frame_hit_test(const weft_view_frame* frame, float x, float y, weft_hit* out_hit);
 
 /* ---- Anchors (docs/engine-communication.md section 5). Any thread. ---- */
 
@@ -657,7 +662,7 @@ typedef struct weft_resource_writer weft_resource_writer;
 weft_result weft_resource_writer_set(weft_resource_writer* writer, const void* bytes, size_t size);
 
 /* Reads a file a page names: a scene page's image (an img's src, a url() of background-image or border-image-source:
- * a PNG, JPEG or WebP file, told apart by its bytes), or a font of its @font-face rules (a forgiving page's: a TrueType
+ * a PNG, JPEG, WebP or KTX2 GPU-compressed file, told apart by its bytes), or a font of its @font-face rules (a forgiving page's: a TrueType
  * or OpenType file), by its path, the URL resolved against weft_page_desc::base (its "." and ".." segments removed; a
  * URL with a scheme or one that starts with '/' as written, without a query or fragment). A data: URL is not read: its
  * bytes are in it. It runs on the owner thread while the View loads its page (fonts) or lays its scene out (images),

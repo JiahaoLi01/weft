@@ -277,6 +277,29 @@ int main() {
             require(doubled && keyed_work.text_builds == 13 && doubled->images[1] != first_pass->images[1],
                     "the same text at another scale is another image");
         }
+        // A cached line still snaps its baseline at the new position, including when it crosses a pixel boundary.
+        {
+            weft::SceneNativeWork warm_work, cold_work;
+            weft::ScenePreparer warm(text, warm_work, 4096), cold(text, cold_work, 4096);
+            const auto before = warm.prepare(labels(200, "Label"), 1, 200, 200, std::nullopt, 0, {});
+            auto moved = labels(300, "Label");
+            for (std::size_t i = 0; i < moved.root.children.size(); ++i) {
+                auto& line = moved.root.children.edit(i);
+                line.box[0] += 2;
+                line.box[1] += i % 2 ? 0.625f : -0.625f;
+            }
+            const auto reused = warm.prepare(moved, 1, 200, 200, std::nullopt, 0, {});
+            const auto fresh = cold.prepare(moved, 1, 200, 200, std::nullopt, 0, {});
+            require(before && reused && fresh && warm_work.text_builds == 6 && warm_work.text_reuses == 6 &&
+                        warm_work.text_on_pixels == 12 && before->images == reused->images &&
+                        reused->pass.records.size() == fresh->pass.records.size(),
+                    "a fractional vertical translation reuses the same six text images");
+            for (std::size_t i = 0; i < reused->pass.records.size(); ++i) {
+                const auto& record = reused->pass.records[i];
+                require(std::memcmp(&record, &fresh->pass.records[i], sizeof record) == 0,
+                        "cached and newly shaped text have the same pixel placement");
+            }
+        }
         // A pass with more images than a cache's entry bound keeps them all for the next pass, which reuses every
         // one; a pass of other images keeps the last pass's too, and the pass after it evicts them, oldest first, down
         // to the bound.
@@ -305,6 +328,23 @@ int main() {
             require(bool(churn.prepare(changing, 1, 200, 200, std::nullopt, 0, {})) && churn_work.text_builds == 7 &&
                         churn_work.text_reuses == 5,
                     "a pass with an image of its own reuses the last pass's others");
+        }
+        // A view may patch a changing counter for its entire lifetime, without preparing another full list.
+        {
+            weft::SceneNativeWork counter_work;
+            weft::ScenePreparer counter(text, counter_work, 4096, {}, weft::SceneCacheBounds{8, 1u << 20, 1});
+            auto changing = labels(200, "Label");
+            changing.revision = 1;
+            auto pass = counter.prepare(changing, 1, 200, 200, std::nullopt, 0, {}, nullptr, true);
+            require(pass && pass->keepable && pass->images[3], "a kept pass with a changing label");
+            std::weak_ptr<const weft::SceneImage> old_counter = pass->images[3];
+            for (unsigned i = 0; i < 48; ++i) {
+                changing.root.children.edit(2).text = "Count " + std::to_string(i);
+                ++changing.revision;
+                require(bool(counter.patch(*pass, changing, 0, nullptr)), "patch just the counter");
+            }
+            require(old_counter.expired() && counter_work.text_builds == 54 && counter_work.image_evictions >= 46,
+                    "patches alone keep the counter image cache bounded");
         }
         // Text and shadows that cannot reach the target get no images (a long page rasterizes what can show, not all of
         // itself); moved onto the target, they get theirs.

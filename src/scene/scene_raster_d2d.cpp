@@ -1487,6 +1487,9 @@ namespace weft {
         // a scene pass samples them.
         // A url() image's texels as a scene pass samples them: linear, premultiplied.
         SceneRasterTexture linear_texels(const paint::Asset& asset, const char* what) {
+            if (asset.encoding == paint::Encoding::GpuCompressed) {
+                fail(std::string(what) + " is GPU-compressed (reference raster supports uncompressed images only)");
+            }
             const auto pixels = std::size_t(asset.width) * asset.height;
             if (asset.encoding != paint::Encoding::SrgbStraight ||
                 asset.bytes.size() != pixels * constants::rgba8_bytes_per_pixel) {

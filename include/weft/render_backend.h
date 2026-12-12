@@ -72,7 +72,21 @@ typedef enum weft_render_target_format {
     WEFT_RENDER_TARGET_LINEAR_BGRA8 = 4,
     WEFT_RENDER_TARGET_LINEAR_RGBA16F = 5,
     /* 10-bit UNORM color and 2-bit alpha (a game's 10-bit back buffer, as Unreal's): render targets only. */
-    WEFT_RENDER_TARGET_LINEAR_RGB10A2 = 6
+    WEFT_RENDER_TARGET_LINEAR_RGB10A2 = 6,
+    /* GPU block-compressed texture formats (external textures only, never render targets): BC1/BC3/BC7 (4x4 blocks)
+     * and ASTC LDR (4x4, 6x6, 8x8 blocks), linear UNORM or sRGB hardware-decoded to linear premultiplied color. */
+    WEFT_RENDER_TARGET_LINEAR_BC1 = 7,
+    WEFT_RENDER_TARGET_SRGB_BC1 = 8,
+    WEFT_RENDER_TARGET_LINEAR_BC3 = 9,
+    WEFT_RENDER_TARGET_SRGB_BC3 = 10,
+    WEFT_RENDER_TARGET_LINEAR_BC7 = 11,
+    WEFT_RENDER_TARGET_SRGB_BC7 = 12,
+    WEFT_RENDER_TARGET_LINEAR_ASTC_4X4 = 13,
+    WEFT_RENDER_TARGET_SRGB_ASTC_4X4 = 14,
+    WEFT_RENDER_TARGET_LINEAR_ASTC_6X6 = 15,
+    WEFT_RENDER_TARGET_SRGB_ASTC_6X6 = 16,
+    WEFT_RENDER_TARGET_LINEAR_ASTC_8X8 = 17,
+    WEFT_RENDER_TARGET_SRGB_ASTC_8X8 = 18
 } weft_render_target_format;
 
 typedef struct weft_render_asset {

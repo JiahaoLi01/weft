@@ -1093,11 +1093,17 @@ weft_render_result weft_renderer_install_external_backend(weft_renderer* r,
     if (b->abi_version != WEFT_RENDER_EXTERNAL_ABI_VERSION) {
         return WEFT_RENDER_UNSUPPORTED_ABI;
     }
-    // Views whose sampling returns linear values: linear 8-bit, half and float RGBA, and 8-bit RGBA and BGRA, linear or
-    // sRGB (the view decodes it).
+    // Views whose sampling returns linear values: 8-bit RGBA/BGRA (linear or sRGB), half/float RGBA, and GPU
+    // block-compressed BC1/BC3/BC7 and ASTC 4x4/6x6/8x8 (linear or sRGB). RGB10A2 (bit 6) is render-target-only.
     constexpr uint32_t formats = (1u << WEFT_RENDER_TARGET_LINEAR_RGBA8) | (1u << WEFT_RENDER_TARGET_SRGB_RGBA8) |
                                  (1u << WEFT_RENDER_TARGET_LINEAR_BGRA8) | (1u << WEFT_RENDER_TARGET_SRGB_BGRA8) |
-                                 (1u << WEFT_RENDER_TARGET_LINEAR_RGBA16F) | (1u << WEFT_RENDER_TARGET_LINEAR_RGBA32F);
+                                 (1u << WEFT_RENDER_TARGET_LINEAR_RGBA16F) | (1u << WEFT_RENDER_TARGET_LINEAR_RGBA32F) |
+                                 (1u << WEFT_RENDER_TARGET_LINEAR_BC1) | (1u << WEFT_RENDER_TARGET_SRGB_BC1) |
+                                 (1u << WEFT_RENDER_TARGET_LINEAR_BC3) | (1u << WEFT_RENDER_TARGET_SRGB_BC3) |
+                                 (1u << WEFT_RENDER_TARGET_LINEAR_BC7) | (1u << WEFT_RENDER_TARGET_SRGB_BC7) |
+                                 (1u << WEFT_RENDER_TARGET_LINEAR_ASTC_4X4) | (1u << WEFT_RENDER_TARGET_SRGB_ASTC_4X4) |
+                                 (1u << WEFT_RENDER_TARGET_LINEAR_ASTC_6X6) | (1u << WEFT_RENDER_TARGET_SRGB_ASTC_6X6) |
+                                 (1u << WEFT_RENDER_TARGET_LINEAR_ASTC_8X8) | (1u << WEFT_RENDER_TARGET_SRGB_ASTC_8X8);
     if (b->reserved || b->reserved2 || !b->formats || (b->formats & ~formats) || !b->max_textures ||
         b->max_textures > weft::constants::render::max_external_textures_limit || !b->max_texture_bytes ||
         !b->import_texture || !b->release_texture || !b->prepare) {
@@ -1162,23 +1168,71 @@ weft_render_result weft_renderer_import_texture(weft_renderer* r, const weft_ren
     }
     if (d->width > r->backend.capabilities.max_texture_size || d->height > r->backend.capabilities.max_texture_size ||
         d->encoding != WEFT_RENDER_EXTERNAL_LINEAR_PREMULTIPLIED || d->origin > WEFT_RENDER_EXTERNAL_BOTTOM_LEFT ||
-        d->synchronization > WEFT_RENDER_EXTERNAL_SAME_QUEUE_LIVE || d->format > WEFT_RENDER_TARGET_LINEAR_RGBA16F ||
+        d->synchronization > WEFT_RENDER_EXTERNAL_SAME_QUEUE_LIVE || d->format > WEFT_RENDER_TARGET_SRGB_ASTC_8X8 ||
         !(r->external.formats & (1u << d->format))) {
         return WEFT_RENDER_UNSUPPORTED_FEATURE;
     }
-    // The texels of every level, each half the one before on each side down to one.
-    uint64_t pixels{};
-    for (uint32_t level = 0; level < levels; ++level) {
-        pixels += uint64_t(std::max(1u, d->width >> level)) * std::max(1u, d->height >> level);
+    // Logical payload bytes across all mip levels: per-texel for uncompressed formats, per-block for BC/ASTC.
+    uint32_t block_w = 1;
+    uint32_t block_h = 1;
+    uint64_t unit_bytes = weft::constants::rgba8_bytes_per_pixel;
+    switch (d->format) {
+        case WEFT_RENDER_TARGET_LINEAR_RGBA16F:
+            unit_bytes = weft::constants::render::rgba16f_bytes_per_pixel;
+            break;
+        case WEFT_RENDER_TARGET_LINEAR_RGBA32F:
+            unit_bytes = weft::constants::render::rgba32f_bytes_per_pixel;
+            break;
+        case WEFT_RENDER_TARGET_LINEAR_BC1:
+        case WEFT_RENDER_TARGET_SRGB_BC1:
+            block_w = 4;
+            block_h = 4;
+            unit_bytes = 8;
+            break;
+        case WEFT_RENDER_TARGET_LINEAR_BC3:
+        case WEFT_RENDER_TARGET_SRGB_BC3:
+        case WEFT_RENDER_TARGET_LINEAR_BC7:
+        case WEFT_RENDER_TARGET_SRGB_BC7:
+        case WEFT_RENDER_TARGET_LINEAR_ASTC_4X4:
+        case WEFT_RENDER_TARGET_SRGB_ASTC_4X4:
+            block_w = 4;
+            block_h = 4;
+            unit_bytes = 16;
+            break;
+        case WEFT_RENDER_TARGET_LINEAR_ASTC_6X6:
+        case WEFT_RENDER_TARGET_SRGB_ASTC_6X6:
+            block_w = 6;
+            block_h = 6;
+            unit_bytes = 16;
+            break;
+        case WEFT_RENDER_TARGET_LINEAR_ASTC_8X8:
+        case WEFT_RENDER_TARGET_SRGB_ASTC_8X8:
+            block_w = 8;
+            block_h = 8;
+            unit_bytes = 16;
+            break;
+        default:
+            break;
     }
-    const uint64_t bpp =
-        d->format == WEFT_RENDER_TARGET_LINEAR_RGBA16F   ? weft::constants::render::rgba16f_bytes_per_pixel
-        : d->format == WEFT_RENDER_TARGET_LINEAR_RGBA32F ? weft::constants::render::rgba32f_bytes_per_pixel
-                                                         : weft::constants::rgba8_bytes_per_pixel;
-    if (pixels > UINT64_MAX / bpp) {
+    uint64_t units{};
+    for (uint32_t level = 0; level < levels; ++level) {
+        const uint64_t lw = std::max(1u, d->width >> level);
+        const uint64_t lh = std::max(1u, d->height >> level);
+        const uint64_t bx = (lw + block_w - 1) / block_w;
+        const uint64_t by = (lh + block_h - 1) / block_h;
+        if (bx > UINT64_MAX / by) {
+            return WEFT_RENDER_INVALID_ARGUMENT;
+        }
+        const uint64_t level_units = bx * by;
+        if (level_units > UINT64_MAX - units) {
+            return WEFT_RENDER_INVALID_ARGUMENT;
+        }
+        units += level_units;
+    }
+    if (units > UINT64_MAX / unit_bytes) {
         return WEFT_RENDER_INVALID_ARGUMENT;
     }
-    const auto bytes = pixels * bpp;
+    const auto bytes = units * unit_bytes;
     if (bytes > r->external.max_texture_bytes - r->texture_bytes) {
         return WEFT_RENDER_BUSY;
     }

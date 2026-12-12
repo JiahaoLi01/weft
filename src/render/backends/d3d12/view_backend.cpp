@@ -40,6 +40,18 @@ namespace weft::render::d3d12 {
                     return DXGI_FORMAT_R16G16B16A16_FLOAT;
                 case WEFT_RENDER_TARGET_LINEAR_RGBA32F:
                     return DXGI_FORMAT_R32G32B32A32_FLOAT;
+                case WEFT_RENDER_TARGET_LINEAR_BC1:
+                    return DXGI_FORMAT_BC1_UNORM;
+                case WEFT_RENDER_TARGET_SRGB_BC1:
+                    return DXGI_FORMAT_BC1_UNORM_SRGB;
+                case WEFT_RENDER_TARGET_LINEAR_BC3:
+                    return DXGI_FORMAT_BC3_UNORM;
+                case WEFT_RENDER_TARGET_SRGB_BC3:
+                    return DXGI_FORMAT_BC3_UNORM_SRGB;
+                case WEFT_RENDER_TARGET_LINEAR_BC7:
+                    return DXGI_FORMAT_BC7_UNORM;
+                case WEFT_RENDER_TARGET_SRGB_BC7:
+                    return DXGI_FORMAT_BC7_UNORM_SRGB;
                 default:
                     return DXGI_FORMAT_UNKNOWN;
             }
@@ -59,6 +71,15 @@ namespace weft::render::d3d12 {
                     return DXGI_FORMAT_R32G32B32A32_TYPELESS;
                 case DXGI_FORMAT_R10G10B10A2_UNORM:
                     return DXGI_FORMAT_R10G10B10A2_TYPELESS;
+                case DXGI_FORMAT_BC1_UNORM:
+                case DXGI_FORMAT_BC1_UNORM_SRGB:
+                    return DXGI_FORMAT_BC1_TYPELESS;
+                case DXGI_FORMAT_BC3_UNORM:
+                case DXGI_FORMAT_BC3_UNORM_SRGB:
+                    return DXGI_FORMAT_BC3_TYPELESS;
+                case DXGI_FORMAT_BC7_UNORM:
+                case DXGI_FORMAT_BC7_UNORM_SRGB:
+                    return DXGI_FORMAT_BC7_TYPELESS;
                 default:
                     return DXGI_FORMAT_UNKNOWN;
             }
@@ -92,13 +113,23 @@ namespace weft::render::d3d12 {
     }
 
     weft_render_external_backend ViewBackend::external() {
-        // Every device samples and filters 8-bit RGBA and BGRA, linear or sRGB, and RGBA16F; RGBA32F where it says so.
+        // Every device samples and filters 8-bit RGBA and BGRA, linear or sRGB, and RGBA16F; RGBA32F and BC1/BC3/BC7
+        // where it says so.
         std::uint32_t formats = (1u << WEFT_RENDER_TARGET_LINEAR_RGBA8) | (1u << WEFT_RENDER_TARGET_SRGB_RGBA8) |
                                 (1u << WEFT_RENDER_TARGET_LINEAR_BGRA8) | (1u << WEFT_RENDER_TARGET_SRGB_BGRA8) |
                                 (1u << WEFT_RENDER_TARGET_LINEAR_RGBA16F);
-        if (device_->filters(DXGI_FORMAT_R32G32B32A32_FLOAT)) {
-            formats |= 1u << WEFT_RENDER_TARGET_LINEAR_RGBA32F;
-        }
+        const auto check_add = [&](DXGI_FORMAT dxgi, std::uint32_t weft_fmt) {
+            if (device_->filters(dxgi)) {
+                formats |= 1u << weft_fmt;
+            }
+        };
+        check_add(DXGI_FORMAT_R32G32B32A32_FLOAT, WEFT_RENDER_TARGET_LINEAR_RGBA32F);
+        check_add(DXGI_FORMAT_BC1_UNORM, WEFT_RENDER_TARGET_LINEAR_BC1);
+        check_add(DXGI_FORMAT_BC1_UNORM_SRGB, WEFT_RENDER_TARGET_SRGB_BC1);
+        check_add(DXGI_FORMAT_BC3_UNORM, WEFT_RENDER_TARGET_LINEAR_BC3);
+        check_add(DXGI_FORMAT_BC3_UNORM_SRGB, WEFT_RENDER_TARGET_SRGB_BC3);
+        check_add(DXGI_FORMAT_BC7_UNORM, WEFT_RENDER_TARGET_LINEAR_BC7);
+        check_add(DXGI_FORMAT_BC7_UNORM_SRGB, WEFT_RENDER_TARGET_SRGB_BC7);
         return make_c_external_backend(
             *this, {formats, std::uint32_t(imports_.size()), constants::render::view_external_texture_bytes});
     }
@@ -118,8 +149,7 @@ namespace weft::render::d3d12 {
             return WEFT_RENDER_WRONG_BACKEND;
         }
         const auto format = view_format(d.format);
-        if (format == DXGI_FORMAT_UNKNOWN ||
-            (d.format == WEFT_RENDER_TARGET_LINEAR_RGBA32F && !device_->filters(DXGI_FORMAT_R32G32B32A32_FLOAT))) {
+        if (format == DXGI_FORMAT_UNKNOWN || !device_->filters(format)) {
             return WEFT_RENDER_UNSUPPORTED_FEATURE;
         }
         const auto actual = resource->GetDesc();

@@ -734,6 +734,29 @@ namespace {
         // Without defer, or with a crop, anchors are placed in the list.
         const auto placed = preparer.prepare(f, 1, 400, 300, std::array<float, 4>{0, 0, 400, 300}, 3, {}, &table, true);
         require(placed && !placed->keepable && placed->anchors.empty(), "a cropped pass deferred");
+        // A backdrop has to be placed in the list. Reuse it only while the placement inputs still match.
+        staying.root.children.edit(0).children.edit(0).style["backdrop-filter"] = "blur(2px)";
+        auto fixed = preparer.prepare(staying, 1, 400, 300, std::nullopt, 1, {}, &table, true);
+        weft::SceneAnchorChannel channel;
+        require(channel.write(table.anchors()) == Written::Written &&
+                    channel.write(table.anchors()) == Written::Written,
+                "rewrite the same anchors");
+        const auto& same = channel.take(Reader::Render);
+        require(fixed && fixed->keepable && fixed->fixed_anchors && !preparer.listed(1) &&
+                    same.serial() != table.serial() && preparer.place(*fixed, 1, &same, frame) &&
+                    frame.anchors.empty() && frame.order.empty(),
+                "a fixed pass with the same anchors at a new serial");
+        for (const auto& changed : {swapped, later, hidden, written({{1, 301, 200, 1, 1}, {3, 320, 215, 2, 9}}),
+                                    written({{1, 300, 200, 1, 1}, {3, 320, 215, 1, 9}})}) {
+            require(!preparer.place(*fixed, 1, &changed, frame), "a changed anchor on a fixed pass");
+        }
+        ++staying.revision;
+        require(!preparer.place(*fixed, 1, nullptr, frame) && !preparer.patch(*fixed, staying, 1, &same),
+                "a fixed pass with missing anchors or a new revision");
+        const auto kept = preparer.prepare(staying, 1, 400, 300, std::nullopt, 1, {}, &later, true);
+        require(kept && kept->fixed_anchors && preparer.place(*kept, 1, &later, frame) &&
+                    preparer.place(*stays, 1, &swapped, frame) && !preparer.place(*kept, 1, &later, frame),
+                "a missing anchor whose remembered position or depth changed");
     }
 
     void revisions() {

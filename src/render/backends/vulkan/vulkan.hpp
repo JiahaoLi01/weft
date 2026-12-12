@@ -15,6 +15,7 @@
 #define WEFT_VULKAN_INSTANCE_FUNCTIONS(F)                                                                              \
     F(vkDestroyInstance)                                                                                               \
     F(vkEnumeratePhysicalDevices)                                                                                      \
+    F(vkGetPhysicalDeviceFeatures)                                                                                     \
     F(vkGetPhysicalDeviceProperties)                                                                                   \
     F(vkGetPhysicalDeviceQueueFamilyProperties)                                                                        \
     F(vkGetPhysicalDeviceMemoryProperties)                                                                             \

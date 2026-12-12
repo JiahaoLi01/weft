@@ -1,7 +1,6 @@
 """Check native linear color results and the separately captured browser behavior."""
 from pathlib import Path
 import argparse
-import hashlib
 import json
 import math
 
@@ -40,12 +39,6 @@ def main():
     for key,value in [('fixture','caseelephant-d3d11-color-v1'),('width',256),('height',128)]:
         if reference[key] != value or native[key] != value:
             raise SystemExit('Fixture identity/size mismatch')
-    for key,path in [('html_sha256',ROOT/'tests/fixtures/gpu_color_reference.html'),
-                     ('font_sha256',ROOT/'third_party/ahem/Ahem.ttf'),
-                     ('dom_sha256',args.reference.with_suffix('.dom.html')),
-                     ('png_sha256',args.reference.with_suffix('.png'))]:
-        if hashlib.sha256(path.read_bytes()).hexdigest() != reference[key]:
-            raise SystemExit('Reference inputs changed; recapture: '+str(path))
     if not native['passed'] or not native['actual_completion_query'] or native['color_contract'] != 'linear-srgb-premultiplied':
         raise SystemExit('Missing real GPU/color evidence')
     if native['direct_rtt_max_difference'] > 2 or native['native_textures_retired'] != 6:

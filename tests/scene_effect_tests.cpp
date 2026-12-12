@@ -252,11 +252,14 @@ int main() {
         // A new layout makes this the solver's reference frame, from which the next one could take the card whole.
         quiet.update(s.tree.snapshot(*s.root), retained, 201, 120, 56);
         quiet.update(s.tree.snapshot(*s.root), retained, 201, 120, 64);
-        require(retained.animated && quiet.work().paint_changed && !quiet.work().geometry_changed,
-                "an effect that reads the time repaints");
+        require(retained.animated && quiet.work().paint_changed && !quiet.work().geometry_changed &&
+                    !quiet.work().tree_changed,
+                "an effect that reads the time repaints with the same tree");
         // Its box is damaged in every frame, though nothing else changed; an effect that ignores the time is not.
         const auto before = retained;
         quiet.update(s.tree.snapshot(*s.root), retained, 201, 120, 80);
+        require(!quiet.work().tree_changed && before.revision != retained.revision,
+                "a new draw revision for a time-only effect leaves the hit-test source intact");
         const auto damage = weft::scene_damage(before, retained, 1);
         require(damage.changed && !damage.full && damage.rect[0] <= 10 && damage.rect[1] <= 20 &&
                     damage.rect[2] >= 110 && damage.rect[3] >= 80,

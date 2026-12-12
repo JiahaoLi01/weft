@@ -22,6 +22,102 @@ namespace weft::render::d3d11 {
         using Record = SceneRecord;
         using Step = ScenePass::Step;
 
+        DXGI_FORMAT dxgi_image_format(SceneImage::Format format) {
+            switch (format) {
+                case SceneImage::Format::Bgra:
+                    return DXGI_FORMAT_B8G8R8A8_UNORM;
+                case SceneImage::Format::Data:
+                    return DXGI_FORMAT_R8_UNORM;
+                case SceneImage::Format::Srgb:
+                    return DXGI_FORMAT_R8G8B8A8_UNORM_SRGB;
+                case SceneImage::Format::Linear:
+                    return DXGI_FORMAT_R32G32B32A32_FLOAT;
+                case SceneImage::Format::Bc1:
+                    return DXGI_FORMAT_BC1_UNORM;
+                case SceneImage::Format::Bc3:
+                    return DXGI_FORMAT_BC3_UNORM;
+                case SceneImage::Format::Bc7:
+                    return DXGI_FORMAT_BC7_UNORM;
+                case SceneImage::Format::Astc4x4:
+                case SceneImage::Format::Astc6x6:
+                case SceneImage::Format::Astc8x8:
+                default:
+                    return DXGI_FORMAT_UNKNOWN;
+            }
+        }
+
+        // Checks that every SceneImage in prepared (and its nested planes/layers/filters) can be created and sampled on
+        // device. Returns why not, or empty when all are supported.
+        std::string unsupported_image_reason(ID3D11Device* device, const ScenePrepared& prepared) {
+            const auto check_image = [&](const SceneImage& img) -> std::string {
+                const auto fmt = dxgi_image_format(img.format);
+                if (fmt == DXGI_FORMAT_UNKNOWN) {
+                    const auto info = paint::gpu_format_info(scene_image_gpu_format(img.format));
+                    return std::string("unsupported GPU texture format (") + (info.name ? info.name : "unknown") + ")";
+                }
+                if (scene_image_is_compressed(img.format) && ((img.width % 4) != 0 || (img.height % 4) != 0)) {
+                    return "D3D11 BC texture dimensions must be multiples of 4";
+                }
+                if (img.format == SceneImage::Format::Linear || scene_image_is_compressed(img.format)) {
+                    UINT support{};
+                    if (FAILED(device->CheckFormatSupport(fmt, &support)) ||
+                        !(support & D3D11_FORMAT_SUPPORT_SHADER_SAMPLE)) {
+                        return img.format == SceneImage::Format::Linear ? "effect float texture filtering"
+                                                                        : "unsupported GPU texture format";
+                    }
+                }
+                return {};
+            };
+            for (const auto& img : prepared.images) {
+                if (img) {
+                    if (auto why = check_image(*img); !why.empty()) {
+                        return why;
+                    }
+                }
+            }
+            for (const auto& img : prepared.mask_images) {
+                if (img) {
+                    if (auto why = check_image(*img); !why.empty()) {
+                        return why;
+                    }
+                }
+            }
+            for (const auto& sprite : prepared.sprites) {
+                if (sprite) {
+                    if (auto why = check_image(*sprite); !why.empty()) {
+                        return why;
+                    }
+                }
+            }
+            for (const auto& effect : prepared.effects) {
+                for (const auto& tex : effect.textures) {
+                    if (tex) {
+                        if (auto why = check_image(*tex); !why.empty()) {
+                            return why;
+                        }
+                    }
+                }
+            }
+            for (std::size_t i = 0; i < prepared.planes.size(); ++i) {
+                if (prepared.planes[i]) {
+                    if (auto why = unsupported_image_reason(device, *prepared.planes[i]); !why.empty()) {
+                        return why;
+                    }
+                }
+                if (prepared.layers[i]) {
+                    if (auto why = unsupported_image_reason(device, *prepared.layers[i]->content); !why.empty()) {
+                        return why;
+                    }
+                }
+                if (prepared.filters[i]) {
+                    if (auto why = unsupported_image_reason(device, *prepared.filters[i]->content); !why.empty()) {
+                        return why;
+                    }
+                }
+            }
+            return {};
+        }
+
         Surface group_target(ID3D11Device* device, unsigned w, unsigned h) {
             Surface s;
             D3D11_TEXTURE2D_DESC d{};
@@ -206,13 +302,13 @@ namespace weft::render::d3d11 {
             return it->second.view.Get();
         }
         // Each format as the shader samples it: encoded premultiplied bytes as they are, data in r, sRGB decoded to
-        // linear light before filtering, linear floats.
-        using Format = SceneImage::Format;
-        const auto texel = scene_image_texel_bytes(image->format);
-        ensure(image->width && image->height &&
-                   image->pixels.size() == std::size_t(image->width) * image->height * texel,
+        // linear light before filtering, linear floats, or GPU block-compressed premultiplied encoded UNORM.
+        const auto level0_bytes = scene_image_level_bytes(image->format, image->width, image->height);
+        ensure(image->width && image->height && level0_bytes && image->pixels.size() == level0_bytes,
                "scene image size");
         if (const auto& at = image->atlas) {
+            ensure(!scene_image_is_compressed(image->format), "compressed image on atlas");
+            const auto texel = scene_image_texel_bytes(image->format);
             // Into its region of its page, inside its border. The immediate context orders the write after the draws
             // that sampled what the region held before.
             auto& on = page({image->format, at->page});
@@ -225,24 +321,25 @@ namespace weft::render::d3d11 {
             return textures_.emplace(image->id, Texture{image, on.view}).first->second.view.Get();
         }
         // With its smaller levels (a page's image), each half the one before.
-        std::vector<D3D11_SUBRESOURCE_DATA> data{{image->pixels.data(), UINT(image->width * texel), 0}};
+        const auto format = dxgi_image_format(image->format);
+        ensure(format != DXGI_FORMAT_UNKNOWN, "supported D3D11 scene image format");
+        std::vector<D3D11_SUBRESOURCE_DATA> data{
+            {image->pixels.data(), UINT(scene_image_row_bytes(image->format, image->width)), 0}};
         auto level_width = image->width;
         auto level_height = image->height;
         for (const auto& mip : image->mips) {
             level_width = std::max<std::uint32_t>(1, level_width / 2);
             level_height = std::max<std::uint32_t>(1, level_height / 2);
-            ensure(mip.size() == std::size_t(level_width) * level_height * texel, "scene image level size");
-            data.push_back({mip.data(), UINT(level_width * texel), 0});
+            ensure(mip.size() == scene_image_level_bytes(image->format, level_width, level_height),
+                   "scene image level size");
+            data.push_back({mip.data(), UINT(scene_image_row_bytes(image->format, level_width)), 0});
         }
         D3D11_TEXTURE2D_DESC desc{};
         desc.Width = image->width;
         desc.Height = image->height;
         desc.MipLevels = UINT(data.size());
         desc.ArraySize = 1;
-        desc.Format = image->format == Format::Bgra   ? DXGI_FORMAT_B8G8R8A8_UNORM
-                      : image->format == Format::Data ? DXGI_FORMAT_R8_UNORM
-                      : image->format == Format::Srgb ? DXGI_FORMAT_R8G8B8A8_UNORM_SRGB
-                                                      : DXGI_FORMAT_R32G32B32A32_FLOAT;
+        desc.Format = format;
         desc.SampleDesc.Count = 1;
         desc.Usage = D3D11_USAGE_IMMUTABLE;
         desc.BindFlags = D3D11_BIND_SHADER_RESOURCE;
@@ -913,6 +1010,12 @@ namespace weft::render::d3d11 {
         // The caller has confirmed this slot's prior real submission complete. Immutable image leases survive cache
         // eviction and the entire next submission; buffers and targets are never rewritten in flight.
         const auto fits = [&](const ScenePrepared& prepared) {
+            if (auto why = unsupported_image_reason(device_.Get(), prepared); !why.empty()) {
+                ++fallbacks;
+                ++reasons[why];
+                last_failure_ = std::move(why);
+                return false;
+            }
             const auto held = held_bytes(slot);
             if (scratch_bytes_ - held + scene_scratch_bytes(prepared) > limits::scratch_budget_bytes) {
                 ++fallbacks;

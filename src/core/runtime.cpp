@@ -795,10 +795,9 @@ extern "C" weft_result weft_view_load(weft_runtime* runtime, weft_view_handle vi
     // A page of an earlier ABI ends before base.
     const bool based = page && page->struct_size >= sizeof(weft_page_desc);
     if (!page || (!based && page->struct_size != offsetof(weft_page_desc, base)) ||
-        (page->flags &
-         ~(WEFT_PAGE_CRPG_BRIDGE | WEFT_PAGE_FORGIVING_CSS | WEFT_PAGE_WEB_PLATFORM | WEFT_PAGE_SPATIAL_NAVIGATION)) ||
-        page->reserved ||
-        (!page->scripts && page->script_count)) {
+        (page->flags & ~(WEFT_PAGE_CRPG_BRIDGE | WEFT_PAGE_FORGIVING_CSS | WEFT_PAGE_WEB_PLATFORM |
+                         WEFT_PAGE_SPATIAL_NAVIGATION | WEFT_PAGE_FRAME_HIT_TEST)) ||
+        page->reserved || (!page->scripts && page->script_count)) {
         return WEFT_INVALID_ARGUMENT;
     }
     weft::ViewPage content;
@@ -833,6 +832,7 @@ extern "C" weft_result weft_view_load(weft_runtime* runtime, weft_view_handle vi
         content.forgiving_css = page->flags & WEFT_PAGE_FORGIVING_CSS;
         content.web_platform = page->flags & WEFT_PAGE_WEB_PLATFORM;
         content.spatial_navigation = page->flags & WEFT_PAGE_SPATIAL_NAVIGATION;
+        content.frame_hit_test = page->flags & WEFT_PAGE_FRAME_HIT_TEST;
         if (!entry->view) {
             entry->view = new_view(*runtime, *entry);
         }
@@ -1074,6 +1074,28 @@ extern "C" weft_result weft_view_touch(weft_runtime* runtime, weft_view_handle v
     });
 }
 
+namespace {
+    void write_hit(const weft::ViewHit& hit, weft_hit& out) {
+        out.element = hit.element.generation != 0;
+        const auto size = std::min(hit.cursor.size(), sizeof(out.cursor) - 1);
+        std::memcpy(out.cursor, hit.cursor.data(), size);
+        out.cursor[size] = 0;
+    }
+} // namespace
+
+extern "C" weft_result weft_view_frame_hit_test(const weft_view_frame* frame, float x, float y, weft_hit* out_hit) {
+    if (!frame || !out_hit || out_hit->struct_size < sizeof(weft_hit) || !std::isfinite(x) || !std::isfinite(y)) {
+        return WEFT_INVALID_ARGUMENT;
+    }
+    if (!frame->frame->hits) {
+        return WEFT_UNAVAILABLE;
+    }
+    return guarded([&] {
+        write_hit(weft::frame_hit(*frame->frame, x, y), *out_hit);
+        return WEFT_OK;
+    });
+}
+
 extern "C" weft_result weft_view_hit_test(weft_runtime* runtime, weft_view_handle view, float x, float y,
                                           weft_hit* out_hit) {
     ViewEntry* entry{};
@@ -1087,11 +1109,7 @@ extern "C" weft_result weft_view_hit_test(weft_runtime* runtime, weft_view_handl
     std::memcpy(out_hit->cursor, "auto", 5);
     return guarded([&] {
         if (entry->view) {
-            const auto hit = entry->view->hit(x, y);
-            out_hit->element = hit.element.generation != 0;
-            const auto size = std::min(hit.cursor.size(), sizeof(out_hit->cursor) - 1);
-            std::memcpy(out_hit->cursor, hit.cursor.data(), size);
-            out_hit->cursor[size] = 0;
+            write_hit(entry->view->hit(x, y), *out_hit);
         }
         return WEFT_OK;
     });

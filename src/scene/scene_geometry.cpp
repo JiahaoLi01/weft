@@ -553,12 +553,57 @@ namespace weft {
         // What the anchored elements took at the last call (scene_anchor_resolve).
         std::vector<ScenePlacedAnchor> placed;
 
+        // Sizes of the previous map, so the next one can usually be built without moving its contents.
+        std::size_t area_count{}, shape_count{}, clip_count{};
+
         // Where each subtree a hit map met takes hits (reach), by its storage: equal handles hold equal subtrees. The
         // entry watches the storage without holding it (the scene's other caches release a subtree when only they
         // hold it), so it counts while the subtree lives, and the next hit map drops it after.
+        // Offsets into one contiguous run of the map in paint order. There is one target per area.
+        struct Offset {
+            std::size_t areas, clips, shapes;
+
+            explicit Offset(const HitMap& map)
+                : areas(map.targets.size()), clips(map.areas.clips.size()), shapes(map.areas.shapes.size()) {
+            }
+        };
+
+        // A map never owns another map, and the geometry cache must not keep an old frame alive.
+        struct HitSpan {
+            static constexpr std::size_t min_areas = 4;
+            std::weak_ptr<const HitMap> map;
+            Plane parent;
+            std::array<float, 4> within;
+            Offset begin, end;
+
+            // A bounded reach rules out anchors. Each external clip link therefore leads to the
+            // subtree's inherited clip. Reconnect it to the new parent, even if it used to be empty.
+            void append(HitMap& out, const HitMap& prior, std::size_t clip) const {
+                const Offset now(out);
+                const auto remap = [&](std::size_t index) {
+                    return index == HitAreas::none || index < begin.clips ? clip : now.clips + (index - begin.clips);
+                };
+                auto& dst = out.areas;
+                const auto& src = prior.areas;
+                dst.shapes.insert(dst.shapes.end(), src.shapes.begin() + begin.shapes, src.shapes.begin() + end.shapes);
+                out.targets.insert(out.targets.end(), prior.targets.begin() + begin.areas,
+                                   prior.targets.begin() + end.areas);
+                for (auto i = begin.clips; i < end.clips; ++i) {
+                    const auto& c = src.clips[i];
+                    dst.clips.push_back({c.inverse, c.shape, remap(c.parent)});
+                }
+                for (auto i = begin.areas; i < end.areas; ++i) {
+                    const auto& a = src.areas[i];
+                    dst.areas.push_back({dst.areas.size(), a.inverse, now.shapes + (a.first - begin.shapes),
+                                         now.shapes + (a.end - begin.shapes), remap(a.clip)});
+                }
+            }
+        };
+
         struct KeptReach {
             std::weak_ptr<const SceneNode> subtree;
             std::optional<Bounds> reach;
+            std::unique_ptr<HitSpan> span;
         };
 
         std::unordered_map<const SceneNode*, KeptReach> reaches;
@@ -570,15 +615,14 @@ namespace weft {
         // and its descendants' reaches unless it clips them (an svg element and overflow hidden or auto do), through
         // its transform. Empty for display: none; nullopt where nothing bounds it: an anchored element, which follows
         // its anchor past its ancestors, or one below it, or a projective transform.
-        std::optional<Bounds> reach(const SceneChildren::Handle& subtree) {
+        KeptReach& reach(const SceneChildren::Handle& subtree) {
             // An entry of storage that went counts for nothing, though new storage took its address.
             if (const auto known = reaches.find(subtree.get());
                 known != reaches.end() && !known->second.subtree.expired()) {
-                return known->second.reach;
+                return known->second;
             }
             const auto value = measure_reach(*subtree);
-            reaches.insert_or_assign(subtree.get(), KeptReach{subtree, value});
-            return value;
+            return reaches.insert_or_assign(subtree.get(), KeptReach{subtree, value, {}}).first->second;
         }
 
         std::optional<Bounds> measure_reach(const SceneNode& n) {
@@ -604,7 +648,7 @@ namespace weft {
                 const auto overflow = view(n.style, PropertyId::Overflow);
                 const bool clipping = overflow == "hidden" || overflow == "auto";
                 for (std::size_t i = 0; i < n.children.size(); ++i) {
-                    const auto child = reach(n.children.handle(i));
+                    const auto child = reach(n.children.handle(i)).reach;
                     if (!child) {
                         return std::nullopt;
                     }
@@ -784,6 +828,7 @@ namespace weft {
             } else {
                 fail("SVG element " + n.tag);
             }
+            out->measure();
             if (key.size() <= constants::scene::shape_cache_max_bytes) {
                 if (shapes.size() >= constants::scene::shape_cache_max_entries ||
                     shape_bytes + key.size() > constants::scene::shape_cache_max_bytes) {
@@ -880,8 +925,26 @@ namespace weft {
     // anchored ones, which no ancestor clips: what points inside within hit is the same.
     SceneGeometry::HitMap SceneGeometry::hit_map(const SceneFrame& f, const SceneAnchorTable* anchors,
                                                  const std::array<float, 4>* within) {
-        impl_->require_owner();
         HitMap out;
+        build_hits(out, f, anchors, within, {});
+        return out;
+    }
+
+    std::shared_ptr<const SceneGeometry::HitMap> SceneGeometry::viewport_hit_map(const SceneFrame& f,
+                                                                                 const SceneAnchorTable* anchors,
+                                                                                 const std::array<float, 4>& within) {
+        auto out = std::make_shared<HitMap>();
+        build_hits(*out, f, anchors, &within, out);
+        return out;
+    }
+
+    void SceneGeometry::build_hits(HitMap& out, const SceneFrame& f, const SceneAnchorTable* anchors,
+                                   const std::array<float, 4>* within, const std::shared_ptr<const HitMap>& storage) {
+        impl_->require_owner();
+        out.areas.areas.reserve(impl_->area_count);
+        out.areas.shapes.reserve(impl_->shape_count);
+        out.areas.clips.reserve(impl_->clip_count);
+        out.targets.reserve(impl_->area_count);
         std::vector<ScenePlacedAnchor> placed;
         // Whether a subtree below n holds an anchored element, once for each node asked.
         std::unordered_map<const SceneNode*, bool> holds_anchored;
@@ -932,24 +995,32 @@ namespace weft {
                     return !n.children[i].anchoring && !holds(holds, n.children[i]);
                 });
             }
-            std::vector<float> z(n.children.size());
+            if (n.children.size() < 2 || order.empty()) {
+                return order;
+            }
+            std::vector<float> z;
             bool anchored_children{};
             for (const auto i : order) {
                 const auto& c = n.children[i];
-                if (n.children.size() > 1) {
-                    const auto v = view(c.style, PropertyId::ZIndex, "0");
-                    z[i] = v == "auto" ? 0.f : len(v);
+                const auto v = view(c.style, PropertyId::ZIndex, "auto");
+                if (v != "auto" && v != "0") {
+                    if (z.empty()) {
+                        z.resize(n.children.size());
+                    }
+                    z[i] = len(v);
                 }
                 anchored_children = anchored_children || c.anchoring;
             }
-            std::stable_sort(order.begin(), order.end(), [&](std::size_t a, std::size_t b) {
-                return z[a] < z[b];
-            });
+            if (!z.empty()) {
+                std::stable_sort(order.begin(), order.end(), [&](std::size_t a, std::size_t b) {
+                    return z[a] < z[b];
+                });
+            }
             if (anchored_children) {
                 scene_anchor_order(
                     order,
                     [&](std::size_t i) {
-                        return z[i];
+                        return z.empty() ? 0.f : z[i];
                     },
                     [&](std::size_t i) {
                         return impl_->depth(n.children[i], anchors);
@@ -957,11 +1028,13 @@ namespace weft {
             }
             return order;
         };
-        const auto area = [&](const SceneNode& n, const Plane& inverse, std::vector<HitShape> shapes,
-                              std::size_t clip) {
+        auto& shapes = out.areas.shapes;
+        const auto area = [&](const SceneNode& n, const Plane& inverse, std::size_t first, std::size_t clip) {
             // A generated box (::before, ::after) hits as its element.
-            out.targets.push_back(originating(n.identity));
-            out.areas.areas.push_back({out.targets.size() - 1, inverse, std::move(shapes), clip});
+            if (shapes.size() > first) {
+                out.targets.push_back(originating(n.identity));
+                out.areas.areas.push_back({out.targets.size() - 1, inverse, first, shapes.size(), clip});
+            }
         };
         auto svg_visit = [&](auto&& self, const SceneNode& n, Plane parent, const SceneNode& root,
                              std::size_t clip) -> void {
@@ -988,7 +1061,7 @@ namespace weft {
                 const bool stroke = pointer == "all" || pointer == "stroke" || pointer == "visibleStroke" ||
                                     pointer == "visible" ||
                                     (painted && view(n.style, PropertyId::Stroke, "none") != "none");
-                std::vector<HitShape> shapes;
+                const auto first = shapes.size();
                 const std::shared_ptr<const HitOutline> outline(shape, shape.get());
                 if (fill && n.tag != "line") {
                     HitShape s;
@@ -1003,9 +1076,7 @@ namespace weft {
                     s.stroke = impl_->stroke(n);
                     shapes.push_back(std::move(s));
                 }
-                if (!shapes.empty()) {
-                    area(n, inverse, std::move(shapes), clip);
-                }
+                area(n, inverse, first, clip);
             }
             if (n.tag == "text" && pointer != "none") {
                 auto metrics = impl_->text.measure(n.text, n.style);
@@ -1019,18 +1090,19 @@ namespace weft {
                     tx -= metrics.width;
                 }
                 ty -= metrics.baseline;
-                area(n, inverse, {HitShape::bounds(tx, ty, metrics.width, metrics.height)}, clip);
+                shapes.push_back(HitShape::bounds(tx, ty, metrics.width, metrics.height));
+                area(n, inverse, shapes.size() - 1, clip);
             }
             for (const auto& c : n.children) {
                 self(self, c, m, root, clip);
             }
         };
-        // clipped: below a clip past within, where only anchored elements take hits inside it.
-        auto visit = [&](auto&& self, const SceneNode& n, Plane parent, std::size_t clip, bool clipped) -> void {
+        // Only anchored elements can take hits inside the viewport below a clip past it.
+        auto visit = [&](auto&& self, const SceneNode& n, Plane parent, std::size_t clip, bool only_anchored) -> void {
             if (view(n.style, PropertyId::Display) == "none") {
                 return;
             }
-            if (clipped && !n.anchoring) {
+            if (only_anchored && !n.anchoring) {
                 for (const auto i : stacking(n, true)) {
                     self(self, n.children[i], parent, clip, true);
                 }
@@ -1111,15 +1183,16 @@ namespace weft {
             if (n.tag != "#text" && view(n.style, PropertyId::PointerEvents) != "none" &&
                 !scene_values::invisible(n.style)) {
                 if (n.fragments.empty()) {
-                    area(n, inverse, {box}, corners ? out.areas.add_clip(inverse, *corners, clip) : clip);
+                    shapes.push_back(box);
+                    area(n, inverse, shapes.size() - 1, corners ? out.areas.add_clip(inverse, *corners, clip) : clip);
                 } else {
                     // An inline element in lines: its fragments.
-                    std::vector<HitShape> fragments;
+                    const auto first = shapes.size();
                     for (const auto& fragment : n.fragments) {
-                        fragments.push_back(
+                        shapes.push_back(
                             HitShape::box(fragment.rect[0], fragment.rect[1], fragment.rect[2], fragment.rect[3]));
                     }
-                    area(n, inverse, std::move(fragments), clip);
+                    area(n, inverse, first, clip);
                 }
             }
             const auto overflow = view(n.style, PropertyId::Overflow);
@@ -1163,7 +1236,29 @@ namespace weft {
             for (const auto i : stacking(n, false)) {
                 // A subtree that takes hits only past within adds nothing for the points inside it.
                 if (within) {
-                    if (const auto r = impl_->reach(n.children.handle(i)); r && past(m, *r)) {
+                    auto& cached = impl_->reach(n.children.handle(i));
+                    if (cached.reach && past(m, *cached.reach)) {
+                        continue;
+                    }
+                    if (storage && cached.reach && !n.children[i].children.empty()) {
+                        const Impl::Offset start(out);
+                        auto& span = cached.span;
+                        const auto previous =
+                            span && span->parent.m == m.m && span->within == *within ? span->map.lock() : nullptr;
+                        if (previous && previous.get() != &out) {
+                            span->append(out, *previous, clip);
+                        } else {
+                            self(self, n.children[i], m, clip, false);
+                        }
+                        // Only cache branches large enough to amortize the retained offsets.
+                        if (out.targets.size() - start.areas >= Impl::HitSpan::min_areas) {
+                            Impl::HitSpan saved{storage, m, *within, start, Impl::Offset(out)};
+                            if (span) {
+                                *span = std::move(saved);
+                            } else {
+                                span = std::make_unique<Impl::HitSpan>(std::move(saved));
+                            }
+                        }
                         continue;
                     }
                 }
@@ -1171,9 +1266,11 @@ namespace weft {
             }
         };
         visit(visit, f.root, Plane{}, HitAreas::none, false);
+        impl_->area_count = out.areas.areas.size();
+        impl_->shape_count = out.areas.shapes.size();
+        impl_->clip_count = out.areas.clips.size();
         scene_anchor_sort(placed);
         impl_->placed = std::move(placed);
-        return out;
     }
 
     NodeIdentity SceneGeometry::hit_test(const SceneFrame& f, float x, float y, const SceneAnchorTable* anchors) {

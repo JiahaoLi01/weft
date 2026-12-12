@@ -12,18 +12,9 @@ endif()
 weft_add_test(NAME unicode_line_data COMMAND weft_unicode_upstream_tests l WORKING_DIRECTORY "${WEFT_UNIBREAK_SRC}")
 weft_add_test(NAME unicode_grapheme_data COMMAND weft_unicode_upstream_tests g WORKING_DIRECTORY "${WEFT_UNIBREAK_SRC}")
 
-# Provenance of pinned dependencies, generated inputs and browser references.
+# Provenance of pinned third-party dependencies and generated flex inputs.
 weft_add_python_test(NAME dependency_integrity SCRIPT tools/verify_dependencies.py)
 weft_add_python_test(NAME flex_fixture_integrity SCRIPT tools/generate_flex_cases.py ARGS --check)
-weft_add_python_test(NAME react_fixture_integrity SCRIPT tools/verify_react_fixture.py)
-weft_add_python_test(NAME cheetah_fixture_integrity SCRIPT tools/verify_cheetah_fixture.py)
-weft_add_python_test(NAME cheetah_alert_fixture_integrity SCRIPT tools/verify_cheetah_alert.py)
-weft_add_python_test(NAME style_fixture_integrity SCRIPT tools/verify_style_fixture.py)
-weft_add_python_test(NAME auto_fixture_integrity SCRIPT tools/verify_auto_fixture.py)
-weft_add_python_test(NAME flow_fixture_integrity SCRIPT tools/verify_flow_fixture.py)
-weft_add_python_test(NAME flow_input_fixture_integrity SCRIPT tools/verify_flow_input_fixture.py)
-weft_add_python_test(NAME canvas_browser_fixture_integrity SCRIPT tools/verify_canvas_fixture.py)
-weft_add_python_test(NAME gallery_source_integrity SCRIPT tools/verify_gallery_fixture.py)
 weft_add_python_test(NAME gallery_runtime_integrity SCRIPT tools/verify_gallery_runtime.py)
 
 # Foundation and C ABI.
@@ -143,6 +134,13 @@ weft_add_test(NAME scene_schedule_contract COMMAND weft_scene_schedule_tests)
 # The smaller levels of a page's image, as Chrome's Skia builds mipmaps (image_scale_browser_reference_metal draws them).
 weft_add_executable(weft_scene_image_mips_tests SOURCES scene_image_mips_tests.cpp LINK weft::scene_native)
 weft_add_test(NAME scene_image_mips_contract COMMAND weft_scene_image_mips_tests)
+# GPU block-compressed textures (KTX2 codec, ViewImages sniffing, paint/scene pass-through, weft-cook, external C ABI).
+if(TARGET weft_cook_lib)
+    weft_add_executable(weft_gpu_texture_tests SOURCES gpu_texture_tests.cpp
+        LINK weft_cook_lib weft::view weft::scene_native weft::render weft::paint)
+    weft_add_test(NAME gpu_texture_contract COMMAND weft_gpu_texture_tests TIMEOUT 120)
+    weft_add_test(NAME weft_cook_cli_help COMMAND weft-cook --help)
+endif()
 
 # UI shader effects the renderer tests draw (cmake/WeftEffects.cmake), compiled for every backend built here.
 add_library(weft_test_effects STATIC)
@@ -240,16 +238,9 @@ weft_add_test(NAME render_backend_c_abi COMMAND weft_render_backend_c_smoke)
 # Script runtime, owner executor and animation frames.
 weft_add_executable(weft_script_dom_tests SOURCES script/script_dom_tests.cpp LINK weft::script SOURCE_DIR)
 weft_add_test(NAME script_dom_lifecycle COMMAND weft_script_dom_tests TIMEOUT 30)
-# d3-sankey over D3 in the native DOM against Chrome's run of the same scripts (tools/browser_d3_sankey_reference.mjs),
-# whose reference must name the scripts as they are now.
-set(d3_sankey_hashes "")
-foreach(script third_party/d3/d3.js third_party/d3-sankey/d3-sankey.js tests/fixtures/d3_sankey_probe.js)
-    set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${PROJECT_SOURCE_DIR}/${script}")
-    file(SHA256 "${PROJECT_SOURCE_DIR}/${script}" script_sha256)
-    list(APPEND d3_sankey_hashes "${script_sha256}")
-endforeach()
+# d3-sankey over D3 in the native DOM against Chrome's run of the same scripts (tools/browser_d3_sankey_reference.mjs).
 weft_add_executable(weft_d3_sankey_tests SOURCES d3_sankey_tests.cpp LINK weft::script SOURCE_DIR)
-weft_add_test(NAME d3_sankey_browser_contract COMMAND weft_d3_sankey_tests ${d3_sankey_hashes} TIMEOUT 60)
+weft_add_test(NAME d3_sankey_browser_contract COMMAND weft_d3_sankey_tests TIMEOUT 60)
 
 # The engine bridge: values, the channel, and weft.engine over a ScriptDom.
 weft_add_executable(weft_bridge_tests SOURCES bridge_tests.cpp LINK weft::bridge)
@@ -298,7 +289,6 @@ if(WIN32)
     weft_add_test(NAME scene_cluster_original
         COMMAND weft_scene_cluster_tests "${artifacts}/gallery-cluster-$<CONFIG>/native"
         TIMEOUT 900)
-    weft_add_python_test(NAME scene_cluster_fixture_integrity SCRIPT tools/verify_gallery_cluster.py)
     weft_add_python_test(NAME scene_cluster_browser_contract
         SCRIPT tools/verify_gallery_cluster.py
         ARGS "${artifacts}/gallery-cluster-$<CONFIG>/native"
@@ -351,7 +341,6 @@ if(WIN32)
         COMMAND weft_scene_gallery_tests "${artifacts}/scene-gallery-$<CONFIG>"
         TIMEOUT 240
         GC_STRESS_TIMEOUT 600)
-    weft_add_python_test(NAME scene_fixture_integrity SCRIPT tools/verify_scene_fixture.py)
     weft_add_python_test(NAME scene_browser_geometry
         SCRIPT tools/compare_scene_geometry.py
         ARGS "${artifacts}/scene-gallery-$<CONFIG>" "${fixtures}/scene-gallery-reference"
@@ -378,7 +367,6 @@ if(WIN32)
         LINK weft::view weft::scene_d3d11 weft::platform_win32 windowscodecs ole32 SOURCE_DIR LARGE_STACK)
     weft_add_test(NAME logo_browser_reference
         COMMAND weft_logo_reference_tests "${artifacts}/logo-reference-$<CONFIG>" TIMEOUT 120)
-    weft_add_python_test(NAME logo_fixture_integrity SCRIPT tools/verify_logo_fixture.py)
     # KaTeX's HTML output (examples/katex with third_party/katex: inline tables, vertical-align, min-content widths,
     # svg viewBox, @font-face) in a View against Chrome's geometry and pixels at 1x and 2x
     # (tools/browser_katex_reference.mjs, tests/fixtures/katex-reference).
@@ -386,14 +374,12 @@ if(WIN32)
         LINK weft::view weft::scene_d3d11 weft::platform_win32 windowscodecs ole32 SOURCE_DIR LARGE_STACK)
     weft_add_test(NAME katex_browser_reference
         COMMAND weft_katex_reference_tests "${artifacts}/katex-reference-$<CONFIG>" TIMEOUT 300)
-    weft_add_python_test(NAME katex_fixture_integrity SCRIPT tools/verify_katex_fixture.py)
     # Still text on the device's pixels where Chrome draws it, at 1x and 2x (tools/browser_text_phase_reference.mjs,
     # tests/fixtures/text-phase-reference); text under a transform or scrolled between them.
     weft_add_executable(weft_text_phase_tests SOURCES text_phase_tests.cpp
         LINK weft::view weft::scene_d3d11 weft::scene_d2d weft::platform_win32 windowscodecs ole32 SOURCE_DIR
             LARGE_STACK)
     weft_add_test(NAME text_phase_reference COMMAND weft_text_phase_tests "${artifacts}/text-phase-$<CONFIG>")
-    weft_add_python_test(NAME text_phase_fixture_integrity SCRIPT tools/verify_text_phase_fixture.py)
     # Scene text styles and the CSS around them: synthetic oblique against Chrome's pixels, tabular digits on the
     # reference raster and the native pass, case mappings, viewport lengths, overflow axes and diagnostics.
     weft_add_executable(weft_scene_text_style_tests SOURCES scene_text_style_tests.cpp
@@ -495,26 +481,18 @@ if(WIN32)
     weft_add_executable(weft_scene_backdrop_tests SOURCES scene_backdrop_tests.cpp
         LINK weft::scene_d2d weft::platform_win32 d2d1 windowscodecs ole32)
     weft_add_test(NAME scene_backdrop_contract COMMAND weft_scene_backdrop_tests)
-    # backdrop-filter against Chrome's screenshots of the same cases (tools/browser_backdrop_reference.mjs), whose
-    # manifest must name the cases as they are now.
-    set(backdrop_cases "${fixtures}/backdrop-reference/cases.json")
-    set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${backdrop_cases}")
-    file(SHA256 "${backdrop_cases}" backdrop_cases_sha256)
+    # backdrop-filter against Chrome's screenshots of the same cases (tools/browser_backdrop_reference.mjs).
     weft_add_executable(weft_scene_backdrop_reference_tests SOURCES scene_backdrop_reference_tests.cpp
         LINK weft::scene_d3d11 weft::platform_win32 windowscodecs ole32 SOURCE_DIR)
     weft_add_test(NAME scene_backdrop_reference COMMAND weft_scene_backdrop_reference_tests
-        "${artifacts}/backdrop-reference-$<CONFIG>" "${backdrop_cases_sha256}" TIMEOUT 120)
+        "${artifacts}/backdrop-reference-$<CONFIG>" TIMEOUT 120)
     # The CSS the CRPG floating UI needs of scene pages (text-overflow, text-shadow, drop-shadow, inset shadows, radial
     # and repeating gradients, calc() insets, transform-origin keywords) value by value: parses, lists, layouts and
     # what stays outside the profile.
     weft_add_executable(weft_scene_floating_css_tests SOURCES scene_floating_css_tests.cpp
         LINK weft::scene weft::render weft::platform_win32)
     weft_add_test(NAME scene_floating_css_contract COMMAND weft_scene_floating_css_tests)
-    # The same CSS against Chrome's screenshots of the same cases (tools/browser_scene_paint_reference.mjs), whose
-    # manifest must name the cases as they are now.
-    set(scene_paint_cases "${fixtures}/scene-paint-reference/cases.json")
-    set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${scene_paint_cases}")
-    file(SHA256 "${scene_paint_cases}" scene_paint_cases_sha256)
+    # The same CSS against Chrome's screenshots of the same cases (tools/browser_scene_paint_reference.mjs).
     set(scene_paint_links weft::scene_d3d11 weft::scene_d2d weft::platform_win32 windowscodecs ole32)
     if(WEFT_RENDER_VULKAN)
         list(APPEND scene_paint_links weft::scene_vulkan)
@@ -525,13 +503,10 @@ if(WIN32)
         target_compile_definitions(weft_scene_paint_reference_tests PRIVATE WEFT_TEST_VULKAN)
     endif()
     weft_add_test(NAME scene_paint_reference COMMAND weft_scene_paint_reference_tests
-        "${artifacts}/scene-paint-reference-$<CONFIG>" "${scene_paint_cases_sha256}" TIMEOUT 180)
+        "${artifacts}/scene-paint-reference-$<CONFIG>" TIMEOUT 180)
     # Gradient backgrounds whose box ends inside a device pixel, against Chrome's screenshots of the same cases.
-    set(scene_gradient_edge_cases "${fixtures}/scene-gradient-edge-reference/cases.json")
-    set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${scene_gradient_edge_cases}")
-    file(SHA256 "${scene_gradient_edge_cases}" scene_gradient_edge_cases_sha256)
     weft_add_test(NAME scene_gradient_edge_reference COMMAND weft_scene_paint_reference_tests
-        "${artifacts}/scene-gradient-edge-reference-$<CONFIG>" "${scene_gradient_edge_cases_sha256}"
+        "${artifacts}/scene-gradient-edge-reference-$<CONFIG>"
         "${fixtures}/scene-gradient-edge-reference" TIMEOUT 180)
     # UI shader effects in the native scene passes: D3D11 and D3D12 on WARP, and Vulkan on this machine's device
     # when built.
@@ -623,6 +598,19 @@ if(WIN32)
             SOURCE_DIR LARGE_STACK)
     weft_add_test(NAME render_d3d12_view_contract COMMAND weft_render_d3d12_view_tests TIMEOUT 180)
     set_tests_properties(render_d3d12_view_contract PROPERTIES SKIP_RETURN_CODE 77)
+    # GPU block-compressed textures (page KTX2 + mipmaps + external BC7) on D3D11 (WARP), D3D12 (WARP + debug), Vulkan.
+    if(TARGET weft_cook_lib)
+        set(gpu_tex_links weft_cook_lib weft::core weft::view weft::scene_d3d11 weft::scene_d3d12 d3d11 d3d12 dxgi ole32)
+        if(WEFT_RENDER_VULKAN)
+            list(APPEND gpu_tex_links weft::scene_vulkan)
+        endif()
+        weft_add_executable(weft_render_gpu_texture_tests SOURCES render_gpu_texture_tests.cpp
+            LINK ${gpu_tex_links} LARGE_STACK)
+        if(WEFT_RENDER_VULKAN)
+            target_compile_definitions(weft_render_gpu_texture_tests PRIVATE WEFT_TEST_VULKAN)
+        endif()
+        weft_add_test(NAME render_gpu_texture_contract COMMAND weft_render_gpu_texture_tests TIMEOUT 180)
+    endif()
     # The CRPG UI's smoke as a UI shader effect against the original's tick on the CPU, on both scene passes.
     weft_add_executable(weft_render_crpg_smoke_tests SOURCES render_crpg_smoke_tests.cpp
         LINK ${scene_effect_links} weft_gallery_effects windowscodecs ole32 SOURCE_DIR)

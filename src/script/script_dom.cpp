@@ -326,6 +326,8 @@ namespace weft {
         std::uint64_t read_epoch{};
         std::optional<DomSnapshot> read_snapshot;
         std::vector<ElementGeometry> read_geometry;
+        // One-based index by live DOM slot, also used to reject duplicate geometry from a layout host.
+        std::vector<std::uint32_t> geometry_index;
         bool read_geometry_valid{};
         std::map<std::array<std::uint64_t, 3>, std::map<std::string, std::string>> read_styles;
         std::size_t read_style_bytes{};
@@ -3682,6 +3684,7 @@ globalThis.ClipboardEvent = class ClipboardEvent extends Event {
         // The document copy is kept: host_snapshot() refreshes it.
         void clear_host_reads() {
             read_geometry.clear();
+            geometry_index.clear();
             read_geometry_valid = false;
             read_styles.clear();
             read_style_bytes = 0;
@@ -3806,13 +3809,15 @@ globalThis.ClipboardEvent = class ClipboardEvent extends Event {
             if (values.size() > constants::max_document_nodes) {
                 throw std::runtime_error("WEFT_GEOMETRY_LIMIT: element bound");
             }
-            std::set<std::uint32_t> seen;
+            geometry_index.assign(tree.slot_count(), 0);
+            std::uint32_t index = 0;
             for (const auto& g : values) {
                 auto* n = resolve(g.identity);
                 if (!n || !connected(*n) || n->type != constants::element_node_type ||
-                    !seen.insert(g.identity.slot).second) {
+                    geometry_index[g.identity.slot]) {
                     throw std::runtime_error("WEFT_GEOMETRY_IDENTITY: stale/duplicate geometry");
                 }
+                geometry_index[g.identity.slot] = ++index;
                 if (g.client_rects.size() > constants::script::max_client_rects) {
                     throw std::runtime_error("WEFT_GEOMETRY_LIMIT: fragments");
                 }
@@ -3876,10 +3881,10 @@ globalThis.ClipboardEvent = class ClipboardEvent extends Event {
                 return {};
             }
             const auto& values = refresh_geometry();
-            for (const auto& g : values) {
-                if (g.identity == n.identity) {
-                    return g;
-                }
+            const auto slot = n.identity.slot;
+            const auto index = slot < geometry_index.size() ? geometry_index[slot] : 0;
+            if (index && values[index - 1].identity == n.identity) {
+                return values[index - 1];
             }
             return {};
         }

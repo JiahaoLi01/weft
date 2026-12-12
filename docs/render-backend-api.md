@@ -91,8 +91,9 @@ weft_renderer_notify_completed(renderer, device_epoch, queue_id, completed_seria
 头文件 [`include/weft/render_external_texture.h`](../include/weft/render_external_texture.h) 定义了宿主 GPU 纹理零拷贝接入 UI 合成的扩展契约：
 
 - **两种同步模式**：
-  - `WEFT_RENDER_EXTERNAL_SAME_QUEUE_ORDERED`（冻结纹理）：导入后内容不可变，适合动态图标或轮换贴图。
+  - `WEFT_RENDER_EXTERNAL_SAME_QUEUE_ORDERED`（冻结纹理）：导入后内容不可变，适合动态图标、离线压缩贴图或轮换贴图。
   - `WEFT_RENDER_EXTERNAL_SAME_QUEUE_LIVE`（实时渲染目标）：允许引擎在两帧 UI 绘制之间原地重绘同一张 `RenderTarget`（如小地图、实时场景捕获），只要写操作与 UI 录制在同一队列上保持先后顺序即可，无需每帧反复导入。
+- **支持格式**：除 `RGBA8` / `BGRA8`（线性与 sRGB）、`RGBA16F` 与 `RGBA32F` 外，还支持按设备能力导入 **BC1 / BC3 / BC7**（D3D11 / D3D12 / Vulkan / macOS Metal）与 **ASTC 4×4 / 6×6 / 8×8**（Vulkan / Apple Silicon & iOS Metal）线性与 sRGB 块压缩纹理（含多级 Mipmap，内存预算按压缩块字节统计）。详见 [GPU 压缩纹理与离线烘焙管线](gpu-textures.md)。
 - **安全回收**：调用 `weft_renderer_release_texture` 仅终止宿主句柄租约，底层原生纹理引用会一直维持到最后一次采样它的 GPU 提交完成后，再通过 `retired` 回调交还宿主销毁。
 
 ## 5. 实现自定义渲染后端

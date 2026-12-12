@@ -165,6 +165,29 @@ namespace {
         same(r.value("child", PropertyId::Height), "8px", "an inherited registered property inherits");
         same(r.value("alone", PropertyId::Width), "3px", "a registered property's initial value");
         same(r.value("alone", PropertyId::Height), "7px", "an inherited one's initial value at the root");
+
+        // A memoized branch shares inherited tokens and their serialization. Neither a parent's local values
+        // nor a sibling's overrides may leak into the branch, even when the memo goes away.
+        CompiledStyle compiled(sheet + ".override { --y: 11px }", scene_style_profile(true));
+        StyleMemo memo;
+        auto dom = snapshot(el("div", "p", "p", {el("div", "a", "c"), el("div", "b", "c")}));
+        ComputedStyle out;
+        compiled.update(dom, nullptr, out, memo, 1);
+        const auto before = out;
+        const auto& first = before.children[0].custom_properties;
+        require(before.custom_properties.at("--x") == "9px" && !first.values().contains("--x") &&
+                    first.at("--y") == "8px" && &first.values() == &before.children[1].custom_properties.values(),
+                "siblings share just the inheritable table");
+        auto changed = dom;
+        changed.children[0].attributes["class"] = "c override";
+        compiled.update(changed, &dom, out, memo, 2);
+        require(out.children[0].custom_properties.at("--y") == "11px" &&
+                    out.children[1].custom_properties.at("--y") == "8px" && first.at("--y") == "8px",
+                "overriding a property leaves siblings and old snapshots alone");
+        compiled.update(dom, &changed, out, memo, 3);
+        memo.clear();
+        require(out == before && out.children[0].custom_properties.at("--y") == "8px",
+                "a memo hit retains its own environment");
     }
 
     // Colors computed to #rrggbb when opaque and rgba() otherwise, from every CSS Color 4 and 5 form.
