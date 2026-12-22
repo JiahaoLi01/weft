@@ -203,6 +203,7 @@ ctest --preset windows-release
 | `tools/` | 离线 GPU 纹理烘焙工具（`weft-cook`）、DevTools 热重载监视器、CSS 兼容性报告工具、Chrome 布局比对脚本与参考夹具生成工具 |
 | `third_party/` | 离线固定版本的第三方依赖与许可证清单 |
 | `docs/` | 产品架构与集成参考文档 |
+| `assets/brand/` | 官方透明底 Logo 素材包（彩色 / 深浅双调 / 纯白与纯黑单色 SVG 与高清 PNG） |
 
 ## 技术文档
 
@@ -240,7 +241,7 @@ Weft 内置并锁定了以下成熟的开源基础组件（完整版本与许可
 
 Weft 采用 **[Weft License（MIT + 商业游戏具名展示）](LICENSE)**，完整条款以 [`LICENSE`](LICENSE) 英文正文为准：
 
-- **商业游戏**：可完全免费使用、任意修改源码并闭源发布，仅需在游戏的**开屏画面（Splash）**或**结尾制作人员名单（Credits）**中展示官方 Weft Logo（静态或动态均可，支持缩放及深浅/单色适配；若无开屏与结尾画面可在关于/法务界面展示，纯文字致谢表可使用 `Powered by Weft`；如有发行商或 IP 协议限制，可联系作者获取书面豁免）。
+- **商业游戏**：可完全免费使用、任意修改源码并闭源发布，仅需在游戏的**开屏画面（Splash）**或**结尾制作人员名单（Credits）**中展示官方 Weft Logo（静态素材可直接取自 [`assets/brand/`](assets/brand)，动态版可取自 [`examples/logo/`](examples/logo)，支持等比缩放及深浅/单色适配；若无开屏与结尾画面可在关于/法务界面展示，纯文字致谢表可使用 `Powered by Weft`；如有发行商或 IP 协议限制，可联系作者获取书面豁免）。
 - **非商业游戏**：免费独立游戏、学生项目、Game Jam、开源游戏及仅接受自愿打赏的免费作品，**完全按标准 MIT 使用，不要求展示 Logo**。
 - **非游戏场景**：日常学习、教育科研、数据可视化、汽车/座舱 HMI、工业/企业软件、桌面与移动端应用等任何非游戏用途，**完全按标准 MIT 使用，不要求展示 Logo 或界面署名**。
 - **第三方依赖**：`third_party/` 中包含的第三方组件继续遵循各自原始开源协议（见 [`third_party/manifest.json`](third_party/manifest.json)），不受上述商业游戏 Logo 条款约束。
