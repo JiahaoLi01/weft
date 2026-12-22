@@ -1,0 +1,87 @@
+Weft License (MIT License with Commercial Game Attribution)
+
+Copyright (c) 2026 Jiahao Li
+
+1. Base Grant (MIT License)
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software, and any distribution of the
+Software as part of a Commercial Game is subject to Section 2 below.
+
+2. Attribution Requirement for Commercial Games Only
+
+(a) Scope — Commercial Games Only.
+The attribution requirement in this Section 2 applies SOLELY when the Software
+(or any substantial portion or modified derivative thereof) is distributed to
+end users as part of a "Commercial Game." A "Commercial Game" means an
+interactive video game distributed for direct or indirect commercial
+consideration, including upfront purchase, paid access, subscription, paid
+downloadable content (DLC), in-app purchases, microtransactions, or commercial
+in-game advertising.
+
+(b) Explicit Exemptions (Pure MIT — No Visible Attribution Required).
+Section 2 DOES NOT APPLY to:
+  (i)  Non-Commercial Games: free, hobby, student, academic, game-jam,
+       open-source, or otherwise non-commercial games (including free games
+       that accept purely voluntary donations without gating game content or
+       features); or
+  (ii) Non-Game Applications: any software, product, or use outside video
+       games — including, without limitation, learning, education, research,
+       data visualization, automotive/HMI systems, industrial tools, enterprise
+       software, desktop or mobile applications, and web tools.
+All uses under (i) and (ii) are governed solely by Section 1 (standard MIT)
+with no requirement to display any Weft logo, splash screen, or visible credit.
+
+(c) Logo Display Requirement.
+If you distribute a Commercial Game incorporating the Software, you must
+display the official Weft logo (static or animated) in EITHER:
+  (i)  the game's startup / splash screen sequence, OR
+  (ii) the game's ending / credits screen.
+If the Commercial Game has neither a startup splash screen nor a credits
+screen, the logo must instead be displayed in an easily accessible in-game
+"About", "Legal", or "Third-Party Licenses" screen (or, if the credits are
+strictly text-only with no graphical logos, via the text "Powered by Weft").
+
+The logo must be clearly legible and displayed in a manner reasonably
+comparable to other third-party engine, middleware, or technology logos shown
+in the game.
+
+(d) Written Waiver.
+The copyright holder may grant a separate written waiver of Section 2 (for
+example, for titles subject to publisher or third-party IP restrictions).
+
+3. Limited Logo and Trademark License
+
+Solely for the purpose of complying with Section 2 (or voluntarily crediting
+Weft in non-commercial or non-game works), the copyright holder grants you a
+limited, non-exclusive, worldwide, royalty-free, non-transferable license to
+reproduce and display the official Weft logo assets provided in this
+repository. You may scale the logo and adapt it to light, dark, or monochrome
+color schemes to match your game's presentation, provided you do not distort
+its proportions or use it in a way that implies endorsement, sponsorship, or
+official affiliation by the Weft authors. All other trademark and brand rights
+are reserved.
+
+4. Third-Party Components
+
+This license governs only Weft's own code and original assets. Third-party
+components included in this repository (such as those under third_party/ and
+listed in third_party/manifest.json) remain governed by their own respective
+licenses and are not subject to Section 2.
+
+5. Disclaimer of Warranty and Limitation of Liability
+
+THE SOFTWARE AND LOGO ASSETS ARE PROVIDED "AS IS", WITHOUT WARRANTY OF ANY
+KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF
+MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO
+EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES
+OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE,
+ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE, THE LOGO ASSETS, OR
+THE USE OR OTHER DEALINGS IN THE SOFTWARE.
